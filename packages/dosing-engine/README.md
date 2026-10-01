@@ -128,7 +128,7 @@ number** - it is information for the UI to surface.
 
 | Input | Accepted | Reason code when outside |
 |---|---|---|
-| `carbsGrams` | finite, >= 0 | `CARBS_NEGATIVE` / `NON_FINITE_INPUT` |
+| `carbsGrams` | finite, 0-400 g | `CARBS_NEGATIVE` / `CARBS_IMPLAUSIBLY_LARGE` / `NON_FINITE_INPUT` |
 | `currentGlucose` | 20-600 mg/dL | `GLUCOSE_OUT_OF_RANGE` |
 | `icr` | 1-150 g/U | `ICR_OUT_OF_RANGE` |
 | `isf` | 5-300 mg/dL per U | `ISF_OUT_OF_RANGE` |
@@ -211,23 +211,28 @@ Every one of these is a placeholder chosen by an engineer. None is clinically va
    correction and IOB. Not time-aware: no distinction between before, during and after exercise.
 9. **Exact ties round down** (4.25 U -> 4.0 U at 0.5 increments). Conservative by choice.
    Rounding happens once, at the very end, and **after** the 15 U cap decision.
-10. **Plausibility bounds** in the table above are engineering guesses at "sane adult ranges".
+10. **Carb ceiling 400 g**, inclusive. Chosen to sit well above any real meal (a whole pizza is
+    around 300 g) while catching the common decimal slips: 60 typed as 600, or 45 as 450. It does
+    **not** catch 30 typed as 300, which is inside the bound - the UI's type-it-back echo is the
+    real guard against that. Negative carbs and an over-ceiling value return **different** reason
+    codes on purpose, because the two need different things said to the user.
+11. **Plausibility bounds** in the table above are engineering guesses at "sane adult ranges".
     Paediatric, pregnancy, and severely insulin-resistant cases may fall legitimately outside
     them and would be refused.
-11. **No duplicate-dose / stacking guard beyond IOB.** Calling the engine twice in two minutes
+12. **No duplicate-dose / stacking guard beyond IOB.** Calling the engine twice in two minutes
     returns the same number twice; nothing remembers that a dose was already delivered.
-12. **`now` is trusted** - see "Device clock" above. The engine cannot detect a wrong device
+13. **`now` is trusted** - see "Device clock" above. The engine cannot detect a wrong device
     clock, so staleness is only as good as the caller's time source, and the dangerous
     direction (a slow clock making an old reading look fresh) is undetectable here.
-13. **No pen dead-zone handling.** A computed 0.25 U becomes 0 U with no explanation beyond
+14. **No pen dead-zone handling.** A computed 0.25 U becomes 0 U with no explanation beyond
     the breakdown.
-14. **mg/dL only.** No mmol/L path, so no unit-confusion guard (a real and dangerous failure
+15. **mg/dL only.** No mmol/L path, so no unit-confusion guard (a real and dangerous failure
     mode in a mixed-unit market).
 
 ## Tests
 
 ```bash
-npm test                      # 122 table-driven + property tests
+npm test                      # 130 table-driven + property tests
 npm run coverage              # fails below 100% branches/functions/lines/statements
 ```
 

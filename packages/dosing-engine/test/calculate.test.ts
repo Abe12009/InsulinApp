@@ -141,6 +141,10 @@ describe('R4 implausible inputs', () => {
     ['penIncrement NaN', { penIncrement: Number.NaN as PenIncrement }, 'NON_FINITE_INPUT'],
     ['activity NaN', { activityReductionPercent: Number.NaN }, 'NON_FINITE_INPUT'],
     ['carbs negative', { carbsGrams: -1 }, 'CARBS_NEGATIVE'],
+    ['carbs 400.1 (just over the ceiling)', { carbsGrams: 400.1 }, 'CARBS_IMPLAUSIBLY_LARGE'],
+    ['carbs 401', { carbsGrams: 401 }, 'CARBS_IMPLAUSIBLY_LARGE'],
+    // the slip this bound exists for: 60 g typed as 600 g
+    ['carbs 600 (a decimal slip)', { carbsGrams: 600 }, 'CARBS_IMPLAUSIBLY_LARGE'],
     ['glucose 19 (below 20)', { currentGlucose: 19 }, 'GLUCOSE_OUT_OF_RANGE'],
     ['glucose 601 (above 600)', { currentGlucose: 601 }, 'GLUCOSE_OUT_OF_RANGE'],
     ['icr 0.9 (below 1)', { icr: 0.9 }, 'ICR_OUT_OF_RANGE'],
@@ -221,6 +225,21 @@ describe('R4 implausible inputs', () => {
 // R5 - food and correction formulas
 // ---------------------------------------------------------------------------
 describe('R5 food and correction', () => {
+  it.each([0, 0.5, 399.9, 400])('accepts %f g of carbs', (carbsGrams) => {
+    const result = calculateDose(input({ carbsGrams, icr: 150, currentGlucose: 110 }));
+    expect(result.kind).toBe('RECOMMENDATION');
+  });
+
+  it('the carb ceiling is inclusive at exactly 400 g', () => {
+    expect(calculateDose(input({ carbsGrams: 400, icr: 150, currentGlucose: 110 })).kind).toBe(
+      'RECOMMENDATION',
+    );
+    expect(calculateDose(input({ carbsGrams: 400.01 }))).toMatchObject({
+      kind: 'REFUSED',
+      reason: 'CARBS_IMPLAUSIBLY_LARGE',
+    });
+  });
+
   it('food bolus is carbs / ICR', () => {
     const result = calculateDose(
       input({ carbsGrams: 75, icr: 15, currentGlucose: 110, penIncrement: 0.5 }),

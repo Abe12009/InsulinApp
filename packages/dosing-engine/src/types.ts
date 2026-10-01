@@ -80,6 +80,8 @@ export type ReasonCode =
   /** A numeric input was NaN or Infinity. */
   | 'NON_FINITE_INPUT'
   | 'CARBS_NEGATIVE'
+  /** Carbs above the plausible ceiling - almost always a decimal slip (60 typed as 600). */
+  | 'CARBS_IMPLAUSIBLY_LARGE'
   | 'GLUCOSE_OUT_OF_RANGE'
   | 'ICR_OUT_OF_RANGE'
   | 'ISF_OUT_OF_RANGE'

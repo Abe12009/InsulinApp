@@ -9,7 +9,7 @@ npx vitest run -t "69 mg/dL locks out"
 ```
 
 Suite files: `test/calculate.test.ts` (table-driven, `R*`) and `test/properties.test.ts`
-(fast-check, `P*`). 122 tests, 100% branch coverage enforced in CI.
+(fast-check, `P*`). 130 tests, 100% branch coverage enforced in CI.
 
 | ID | Safety rule | Proving tests |
 |---|---|---|
@@ -23,6 +23,8 @@ Suite files: `test/calculate.test.ts` (table-driven, `R*`) and `test/properties.
 | **SR-3** | Carbs not confirmed by a human are refused - ML output cannot reach a dose | `R3 > refuses unconfirmed carbs`; `R3 > accepts confirmed carbs` |
 | **SR-4** | Non-finite input (NaN, Infinity) is refused with `NON_FINITE_INPUT`, never coerced | `R4 > refuses carbs NaN`, `carbs Infinity`, `glucose NaN`, `timestamp NaN`, `now NaN`, `icr NaN`, `isf NaN`, `target NaN`, `penIncrement NaN`, `activity NaN` |
 | **SR-4a** | Negative carbs refused | `R4 > refuses carbs negative` |
+| **SR-4a1** | Carbs above the 400 g ceiling refused with a **distinct** code, so a decimal slip can be named as such | `R4 > refuses carbs 400.1 (just over the ceiling)`; `refuses carbs 401`; `refuses carbs 600 (a decimal slip)` |
+| **SR-4a2** | The ceiling is inclusive, and plausible meals are accepted | `R5 > accepts 0/0.5/399.9/400 g of carbs`; `R5 > the carb ceiling is inclusive at exactly 400 g` |
 | **SR-4b** | Glucose outside 20-600 refused, both bounds | `R4 > refuses glucose 19 (below 20)`; `R4 > refuses glucose 601 (above 600)` |
 | **SR-4c** | ICR outside 1-150 refused, both bounds | `R4 > refuses icr 0.9 (below 1)`; `R4 > refuses icr 151 (above 150)`; `R4 > refuses icr negative` |
 | **SR-4d** | ISF outside 5-300 refused, both bounds | `R4 > refuses isf 4.9 (below 5)`; `R4 > refuses isf 301 (above 300)` |

@@ -45,6 +45,8 @@ export const DEFAULT_IOB_DURATION_MINUTES = 240;
 
 /** Plausibility bounds. Outside these, inputs are refused rather than clamped. */
 export const LIMITS = {
+  /** Upper bound catches decimal slips (60 -> 600). A whole pizza is around 300 g. */
+  carbsGrams: [0, 400],
   glucoseMgDl: [20, 600],
   icrGramsPerUnit: [1, 150],
   isfMgDlPerUnit: [5, 300],
@@ -119,8 +121,13 @@ export function calculateDose(input: DoseInput, config: DoseConfig = {}): DoseRe
     return refused('NON_FINITE_INPUT', 'activityReductionPercent must be a finite number');
   }
 
+  // Two codes rather than one range check: the UI needs to say different things about a
+  // negative number and about a decimal slip.
   if (input.carbsGrams < 0) {
     return refused('CARBS_NEGATIVE', 'carbsGrams must be >= 0');
+  }
+  if (input.carbsGrams > LIMITS.carbsGrams[1]) {
+    return refused('CARBS_IMPLAUSIBLY_LARGE', 'carbsGrams must be <= 400 g');
   }
   if (!inRange(input.currentGlucose, ...LIMITS.glucoseMgDl)) {
     return refused('GLUCOSE_OUT_OF_RANGE', 'currentGlucose must be 20-600 mg/dL');
