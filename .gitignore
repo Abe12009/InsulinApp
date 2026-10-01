@@ -5,3 +5,9 @@ dist/
 .DS_Store
 .env
 .env.*
+
+# Python / apps/api
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/

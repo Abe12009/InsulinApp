@@ -27,14 +27,16 @@ a dose. See [docs/adr/0002](docs/adr/0002-on-device-dosing-engine.md).
 ## Layout
 
 ```
-packages/dosing-engine    pure TypeScript dose calculator  <-- the only thing built so far
+packages/dosing-engine    pure TypeScript dose calculator (on-device)
+apps/api                  PostgreSQL schema + migrations (no endpoints yet)
 apps/mobile               React Native + Expo (not built yet)
-apps/api                  FastAPI + PostgreSQL (not built yet)
 docs/adr                  architecture decision records
-docs/traceability.md       safety rule -> proving test
+docs/traceability.md      safety rule -> proving test
+docs/erd.md               database ER diagram
+docs/data-protection.md   health data, retention, erasure, 09-08 + GDPR
 ```
 
-`apps/*` do not exist yet. They are created when they are built, not before.
+`apps/mobile` does not exist yet. Directories are created when they are built, not before.
 
 ## Build and test
 
@@ -42,6 +44,10 @@ docs/traceability.md       safety rule -> proving test
 npm install
 npm run typecheck
 npm run coverage    # 100% branch coverage on the dosing engine is enforced; CI fails below it
+
+cd apps/api         # schema + migrations; needs a real PostgreSQL
+uv sync
+uv run pytest -q    # applies the migrations to a throwaway database, 100 tests
 ```
 
 ## Documents
@@ -53,3 +59,8 @@ npm run coverage    # 100% branch coverage on the dosing engine is enforced; CI 
   IOB policy
 - [docs/adr/0003](docs/adr/0003-decimal-and-rounding.md) - number handling and rounding
 - [docs/traceability.md](docs/traceability.md) - which test proves which safety rule
+- [apps/api/README.md](apps/api/README.md) - the database schema, and its gotchas
+- [docs/erd.md](docs/erd.md) - ER diagram
+- [docs/data-protection.md](docs/data-protection.md) - **health-data handling and its open questions**
+- [docs/adr/0004](docs/adr/0004-append-only-and-versioned-parameters.md) - append-only events,
+  versioned parameters

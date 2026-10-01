@@ -18,3 +18,30 @@ jobs:
       # (100% branches/functions/lines/statements). vitest exits non-zero below them,
       # which fails this job.
       - run: npm run coverage
+
+  api-schema:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # The schema needs a real PostgreSQL: exclusion constraint, deferred constraint
+        # trigger, generated columns, int4range. SQLite cannot stand in.
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: apps/api
+    env:
+      ADMIN_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv run pytest -q
