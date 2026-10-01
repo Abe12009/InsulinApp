@@ -32,8 +32,20 @@ TEST_DB_NAME = "insuliscan_test"
 #: Fixed instant for every test, so nothing depends on the wall clock.
 T0 = dt.datetime(2026, 10, 1, 12, 0, tzinfo=dt.timezone.utc)
 
+#: Non-superuser login roles, created per session. They exist because a SUPERUSER passes
+#: pg_has_role() for every role, so the erasure tests cannot prove anything on the `postgres`
+#: connection.
+APP_LOGIN = "insuliscan_app_test"
+ERASURE_LOGIN = "insuliscan_eraser_test"
+#: Has DELETE on users but NOT membership of insuliscan_erasure, so it gets past the
+#: privilege check and is stopped by the trigger. Without it the trigger's membership
+#: test would be untested: the plain app role is blocked earlier, by its grants.
+PRIVILEGED_LOGIN = "insuliscan_privileged_test"
+LOGIN_PASSWORD = "synthetic-test-only"
+
 ALL_TABLES = (
     "audit_log",
+    "consents",
     "weight_change_prompts",
     "injections",
     "dose_calculations",
@@ -126,6 +138,48 @@ def migrated_engine(database_url: str) -> Iterator[Engine]:
     engine = create_engine(database_url)
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def login_roles(migrated_engine: Engine, database_url: str) -> dict[str, str]:
+    """Create two NON-SUPERUSER login roles and return their connection URLs.
+
+    `APP_LOGIN` is a member of insuliscan_app only. `ERASURE_LOGIN` is additionally a member
+    of insuliscan_erasure. The distinction is the whole point of the erasure tests, and it is
+    invisible on a superuser connection because a superuser passes pg_has_role() for every
+    role.
+    """
+    with migrated_engine.connect() as conn:
+        conn.execution_options(isolation_level="AUTOCOMMIT")
+        for login, groups in (
+            (APP_LOGIN, ["insuliscan_app"]),
+            (ERASURE_LOGIN, ["insuliscan_app", "insuliscan_erasure"]),
+            (PRIVILEGED_LOGIN, ["insuliscan_app"]),
+        ):
+            conn.exec_driver_sql(
+                f"""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{login}') THEN
+                        CREATE ROLE {login} LOGIN PASSWORD '{LOGIN_PASSWORD}';
+                    END IF;
+                END
+                $$;
+                """
+            )
+            for group in groups:
+                conn.exec_driver_sql(f"GRANT {group} TO {login}")
+        # Deliberately over-privileged on users, but still not in the erasure role.
+        conn.exec_driver_sql(f"GRANT DELETE ON users TO {PRIVILEGED_LOGIN}")
+        conn.commit()
+
+    base = make_url(database_url)
+    return {
+        role: base.set(username=role, password=LOGIN_PASSWORD).render_as_string(
+            hide_password=False
+        )
+        for role in (APP_LOGIN, ERASURE_LOGIN, PRIVILEGED_LOGIN)
+    }
 
 
 @pytest.fixture
@@ -324,20 +378,39 @@ def insert_weight_measurement(
     conn: Connection, user_id: uuid.UUID, weight_kg: object = 80, **over: object
 ) -> uuid.UUID:
     measurement_id = over.pop("id", uuid.uuid4())
+    params = {
+        "id": measurement_id,
+        "user_id": user_id,
+        "weight_kg": weight_kg,
+        "measured_at": over.pop("measured_at", T0),
+        "source": over.pop("source", "manual"),
+    }
+    params.update(over)
+    columns = ", ".join(params)
+    placeholders = ", ".join(f":{key}" for key in params)
     conn.execute(
-        text(
-            "INSERT INTO weight_measurements (id, user_id, weight_kg, measured_at, source) "
-            "VALUES (:id, :user_id, :weight_kg, :measured_at, :source)"
-        ),
-        {
-            "id": measurement_id,
-            "user_id": user_id,
-            "weight_kg": weight_kg,
-            "measured_at": over.pop("measured_at", T0),
-            "source": over.pop("source", "manual"),
-        },
+        text(f"INSERT INTO weight_measurements ({columns}) VALUES ({placeholders})"), params
     )
     return measurement_id
+
+
+def insert_consent(
+    conn: Connection, user_id: uuid.UUID, granted: bool = True, **over: object
+) -> uuid.UUID:
+    consent_id = over.pop("id", uuid.uuid4())
+    params = {
+        "id": consent_id,
+        "user_id": user_id,
+        "purpose": over.pop("purpose", "health_data_processing"),
+        "consent_text_version": over.pop("consent_text_version", "2026-10-01-v1"),
+        "granted": granted,
+        "decided_at": over.pop("decided_at", T0),
+    }
+    params.update(over)
+    columns = ", ".join(params)
+    placeholders = ", ".join(f":{key}" for key in params)
+    conn.execute(text(f"INSERT INTO consents ({columns}) VALUES ({placeholders})"), params)
+    return consent_id
 
 
 def insert_audit_entry(conn: Connection, **over: object) -> None:

@@ -34,6 +34,7 @@ of a row: that a person has `parameter_sets` at all reveals they are an insulin 
 | `dose_calculations` | `engine_inputs`, `breakdown`, `dose_units`, `outcome`, `reason_code`, `warnings` | **Health data** — `engine_inputs` embeds glucose, carbs, ICR, ISF |
 | `injections` | `units`, `insulin_type`, `body_site`, `body_map_x/y` | **Health data** — medication administration |
 | `weight_change_prompts` | weights, `change_pct`, `response` | **Health data** |
+| `consents` | `purpose`, `granted`, `decided_at`, `consent_text_version` | **Health data by inference** — a row for `health_data_processing` reveals the person is an insulin user, exactly like `parameter_sets` does |
 | `audit_log` | `actor_user_id`, `request_id` | **Identifying**; `before`/`after` may contain **health data** |
 | everything | `received_at`, `client_clock_skew_ms` | Operational |
 
@@ -98,7 +99,9 @@ GDPR Art. 17 requires erasure. These genuinely conflict, and the conflict is res
 deliberately rather than by weakening either side.
 
 **The mechanism.** Every clinical FK is `ON DELETE CASCADE` from `users`, and the append-only
-trigger has exactly one escape hatch:
+trigger has exactly one escape hatch, which since migration 0002 requires **two independent
+things**: the transaction-scoped setting *and* membership of a dedicated role the application's
+role is never granted.
 
 ```sql
 BEGIN;
@@ -107,9 +110,21 @@ BEGIN;
 COMMIT;
 ```
 
-Without that setting the cascade is blocked by the trigger, which is asserted by
-`test_deleting_a_user_is_blocked_without_the_erasure_flag`. Nothing but the erasure procedure
-may set it.
+- Run as `insuliscan_app`: refused. It holds no `DELETE` on `users` at all, so the privilege
+  system stops it before any trigger runs.
+- Run as a role that *does* hold `DELETE` but is not in `insuliscan_erasure`: refused by the
+  trigger, `insufficient_privilege`. Setting the GUC is not the control; membership is.
+- Run as `insuliscan_erasure` without the GUC: also refused. Both are required.
+
+**Every erasure is audited by the database, not by whatever script performs it.** A
+`BEFORE DELETE` trigger on `users` writes one `audit_log` row per erasure recording the time,
+the erased `user_id`, and the role that did it. Its `before`/`after` payloads are **NULL on
+purpose**: copying the erased person's data into the audit trail would defeat the erasure it is
+recording. A refused erasure writes nothing.
+
+All of the above is asserted in `apps/api/tests/test_erasure.py`, which connects as real
+non-superuser login roles — a superuser passes `pg_has_role()` for every role, so these
+controls are invisible on a superuser connection.
 
 **What survives:** `audit_log` rows. `actor_user_id` is `ON DELETE SET NULL` while
 `actor_pseudonym` persists, so the record that an action occurred outlives the identity of who
@@ -136,10 +151,23 @@ as supervisory authority. Points that bear on the schema, each needing confirmat
   ordinary declaration — generally **prior authorisation** from the CNDP rather than simple
   notification. **OPEN:** which instrument applies to a consumer diabetes app, and whether a
   clinician's involvement changes it.
-- **Consent must be explicit** for sensitive data. The schema records no consent at all today.
-  **OPEN — and it is a schema gap:** there is no `consents` table. If consent is the legal
-  basis, the version of the policy consented to, the timestamp and the withdrawal must be
-  stored as first-class, append-only rows. This is the single largest missing table.
+- **Consent.** Migration 0002 adds an append-only `consents` table recording, per purpose, the
+  wording version the user saw, the locale, whether they granted it, and when. Withdrawal is a
+  new row with `granted = false`; the `current_consents` view gives the latest state per
+  (user, purpose).
+
+  **The table is deliberately legally neutral and that is the open question.** It records *what
+  the user was shown and what they answered*. It does **not** assert that consent is the lawful
+  basis for anything: there is no `legal_basis` column, and nothing else in the schema requires
+  a granted row before data may be written. **OPEN:** which lawful basis applies to each
+  purpose. For `health_data_processing` in a device whose failure mode is a dangerous insulin
+  dose, consent may well be the *wrong* basis — consent must be freely withdrawable, and an app
+  that stops functioning safely on withdrawal is not offering a free choice. Contract,
+  vital interests, or Art. 9(2)(h) may fit better. This is a question for a Moroccan lawyer,
+  not an engineering decision, and the schema is built so that either answer costs nothing:
+  if consent is not the basis, these rows become evidence of a UX interaction instead.
+  **OPEN:** whether the purposes are drawn at the right granularity, and whether
+  `health_data_processing` can legitimately be bundled with the others at all.
 - **Cross-border transfer** out of Morocco requires CNDP authorisation, and transfers to
   countries without an adequate level of protection are restricted. This is a *hosting*
   decision with a schema consequence: if data must stay in Morocco, a managed Postgres in an
@@ -172,18 +200,48 @@ Worth recording because they are not obvious from column names:
 
 ## 7. Summary of OPEN items
 
-Nothing below is answerable by this repository.
+Nothing below is answerable by this repository. **Items 6, 7 and 13 are for a Moroccan lawyer.**
 
 1. Encryption model — volume, column-level, or per-user key — pending hosting + DPIA.
 2. DPIA (GDPR Art. 35) — mandatory, not started.
 3. Retention periods for clinical events, `audit_log`, photos, inactive accounts.
 4. Whether `audit_log` pseudonymisation is sufficient under Art. 17.
 5. Backup/replica erasure propagation and its maximum acceptable lag.
-6. **Missing `consents` table** — version, timestamp, withdrawal, per purpose.
-7. CNDP instrument: declaration versus prior authorisation, and data-residency constraints.
+6. **Which lawful basis applies to each consent purpose** — and specifically whether consent is
+   the *wrong* basis for `health_data_processing`, since consent must be freely withdrawable and
+   a dosing app that degrades on withdrawal is not offering a free choice. See §5.
+7. **What CNDP instrument is required before any real health data is processed** — simple
+   declaration, or prior authorisation for sensitive data — plus any data-residency constraint
+   that follows, which is a hosting decision with schema consequences. **Nothing real may be
+   stored until this is answered.**
 8. Whether insert-a-correction satisfies rectification, or the old value must be destroyed.
-9. Legal basis for using stored meals/doses as ML training data.
+9. Legal basis for using stored meals/doses as ML training data (`carb_model_training` records
+   the user's answer; it does not establish the basis).
 10. Whether `audit_log.before`/`after` should hold full row snapshots or only changed-column
     names plus a hash.
 11. Whether a legal minimum retention for health records conflicts with erasure.
 12. `pg_hba.conf` requiring `hostssl`; TLS is assumed, not enforced.
+13. **GDPR erasure versus medical-device record retention.** These can directly conflict. If
+    InsuliScan is ever regulated as a medical device (and a dose-suggesting app plausibly is),
+    device regulation tends to demand that records of what the device advised be *retained* —
+    for post-market surveillance, incident investigation and liability — while Art. 17 demands
+    they be erased on request. The conflict is sharpest for `dose_calculations`, which exists
+    precisely so a past suggestion can be explained years later: erasing it is exactly what
+    removes the evidence an investigation would need. Possible resolutions all have costs —
+    retain a de-identified subset (but a full `engine_inputs` blob with glucose and carbs is
+    hard to de-identify meaningfully), retain under a legal-obligation basis that overrides
+    the erasure request, or accept that erasure destroys the audit trail. **The schema
+    currently implements the last of those** — a cascade deletes `dose_calculations` with
+    everything else, keeping only the pseudonymised `erase_user` audit row. That is a default,
+    not a decision.
+14. Whether `SELECT` on the base tables should be **revoked** from `insuliscan_app` so that the
+    "read through the `current_*` views" rule is enforced by privileges rather than by
+    documentation. Currently documented only. It would be real enforcement, but would also
+    block legitimate reads of tables that have no view (`users`, `profiles`,
+    `parameter_sets`), so it needs an application layer to validate against first.
+15. How `current_consents` should order competing decisions. It orders by the **device** clock
+    (`decided_at`) first, because a phone offline for a day can upload a grant and a withdrawal
+    in either order and `received_at` would then give the wrong answer — but the device clock is
+    one the system knows it cannot verify (dosing-engine SR-16). On an exact tie the view fails
+    closed (withdrawal wins). A deliberately skewed clock could still make a stale grant look
+    like the latest decision.

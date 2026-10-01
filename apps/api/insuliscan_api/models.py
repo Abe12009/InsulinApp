@@ -495,6 +495,70 @@ class WeightChangePrompt(Base):
     )
 
 
+class Consent(Base):
+    """Append-only record of what the user was shown and what they answered.
+
+    DELIBERATELY LEGALLY NEUTRAL: there is no `legal_basis` column and nothing else in the
+    schema requires a granted row before data may be written. Whether consent is the lawful
+    basis for any given purpose is a question for a lawyer, not for this table. See ADR 0005
+    and docs/data-protection.md.
+
+    Two mechanisms that are easy to confuse:
+      * `granted = False` is a NEW DECISION - a withdrawal. Never an update of the grant.
+      * `correction_of_id` fixes a MIS-RECORDED row.
+
+    Read through the `current_consents` view, which reduces to the latest decision per
+    (user_id, purpose) and excludes corrected rows.
+    """
+
+    __tablename__ = "consents"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = _user_fk()
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    consent_text_version: Mapped[str] = mapped_column(Text, nullable=False)
+    consent_text_locale: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'fr-MA'")
+    )
+    granted: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    decided_at: Mapped[dt.datetime] = mapped_column(Timestamptz, nullable=False)
+    device_id: Mapped[str | None] = mapped_column(Text)
+    client_clock_skew_ms: Mapped[int | None] = mapped_column(BigInteger)
+    received_at: Mapped[dt.datetime] = mapped_column(
+        Timestamptz, nullable=False, server_default=NOW
+    )
+    correction_of_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("consents.id", ondelete="CASCADE")
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_consents_user_id_purpose_decided_at",
+            "user_id",
+            "purpose",
+            text("decided_at DESC"),
+        ),
+        Index("ix_consents_user_id_received_at", "user_id", "received_at"),
+        Index(
+            "ix_consents_correction_of_id",
+            "correction_of_id",
+            postgresql_where=text("correction_of_id IS NOT NULL"),
+        ),
+    )
+
+
+#: The consent purposes the database accepts. Mirrors ck_consents_purpose in migration 0002.
+CONSENT_PURPOSES = (
+    "health_data_processing",
+    "meal_photo_storage",
+    "carb_model_training",
+    "analytics",
+    "clinician_sharing",
+    "research",
+    "marketing_communications",
+)
+
+
 class AuditLogEntry(Base):
     """Append-only. `actor_user_id` goes NULL on erasure while `actor_pseudonym` survives:
     the record that something happened outlives the identity of who did it (GDPR Art. 30
@@ -530,8 +594,9 @@ class AuditLogEntry(Base):
 
 
 #: Tables guarded by the append-only trigger. Corrections are new rows with
-#: `correction_of_id` set; the only exception is the erasure procedure
-#: (`SET LOCAL insuliscan.allow_erasure = 'on'`).
+#: `correction_of_id` set; the only exception is the erasure procedure, which needs BOTH
+#: `SET LOCAL insuliscan.allow_erasure = 'on'` AND membership of the `insuliscan_erasure`
+#: role (migration 0002).
 APPEND_ONLY_TABLES = (
     "weight_measurements",
     "parameter_sets",
@@ -540,8 +605,25 @@ APPEND_ONLY_TABLES = (
     "meals",
     "dose_calculations",
     "injections",
+    "consents",
     "audit_log",
 )
 
 #: Tables that may be updated in place. Changes belong in audit_log.
 MUTABLE_TABLES = ("users", "profiles", "weight_change_prompts")
+
+#: base table -> the view application reads MUST go through. A row absent from the view has
+#: been superseded by a correction. See apps/api/README.md and ADR 0005.
+CURRENT_VIEWS = {
+    "weight_measurements": "current_weight_measurements",
+    "glucose_readings": "current_glucose_readings",
+    "meals": "current_meals",
+    "dose_calculations": "current_dose_calculations",
+    "injections": "current_injections",
+    "consents": "current_consents",
+}
+
+#: Cluster-wide roles created by migration 0002. `insuliscan_app` is never granted
+#: `insuliscan_erasure`.
+APP_ROLE = "insuliscan_app"
+ERASURE_ROLE = "insuliscan_erasure"

@@ -17,6 +17,7 @@ erDiagram
     users ||--o{ dose_calculations : "asked for"
     users ||--o{ injections : "took"
     users ||--o{ weight_change_prompts : "was prompted"
+    users ||--o{ consents : "decided"
     users |o--o{ audit_log : "acted (SET NULL on erasure)"
 
     parameter_sets ||--|{ parameter_segments : "24h schedule"
@@ -35,6 +36,7 @@ erDiagram
     dose_calculations |o--o{ dose_calculations : "recalculated by"
     injections |o--o{ injections : "corrected by"
     weight_measurements |o--o{ weight_measurements : "corrected by"
+    consents |o--o{ consents : "corrected by"
 
     users {
         uuid id PK
@@ -159,6 +161,18 @@ erDiagram
         uuid resulting_parameter_set_id FK "nullable"
     }
 
+    consents {
+        uuid id PK
+        uuid user_id FK
+        text purpose "health_data_processing | meal_photo_storage | carb_model_training | analytics | clinician_sharing | research | marketing_communications"
+        text consent_text_version "which wording the user saw"
+        text consent_text_locale "fr-MA | ar-MA | en"
+        boolean granted "withdrawal is a NEW ROW with false"
+        timestamptz decided_at "device clock"
+        timestamptz received_at "server clock"
+        uuid correction_of_id FK "nullable - fixes a mis-recorded row"
+    }
+
     audit_log {
         bigint id PK
         timestamptz occurred_at
@@ -176,10 +190,28 @@ erDiagram
 ## Reading the diagram
 
 **Append-only** (`weight_measurements`, `parameter_sets`, `parameter_segments`,
-`glucose_readings`, `meals`, `dose_calculations`, `injections`, `audit_log`): a trigger
-rejects UPDATE and DELETE. The self-references labelled *corrected by* are how history is
+`glucose_readings`, `meals`, `dose_calculations`, `injections`, `consents`, `audit_log`): a
+trigger rejects UPDATE and DELETE. The self-references labelled *corrected by* are how history is
 fixed — a new row pointing at the original. See
 [ADR 0004](adr/0004-append-only-and-versioned-parameters.md).
+
+**Read through the `current_*` views, never the base tables.** Because a correction is a new row,
+the newest row is not necessarily the current one. One view per correctable table —
+`current_glucose_readings`, `current_meals`, `current_injections`, `current_dose_calculations`,
+`current_weight_measurements`, `current_consents` — hides anything another row corrects.
+`current_consents` also reduces to the latest decision per `(user_id, purpose)`, failing closed
+on a tie. There is deliberately **no** `current_parameter_sets`: "current" there depends on when
+you ask, not on the rows. See [ADR 0005](adr/0005-consent-views-and-erasure-roles.md).
+
+**Erasure is role-gated.** Deleting a `users` row needs both
+`SET LOCAL insuliscan.allow_erasure = 'on'` and membership of the `insuliscan_erasure` role,
+which `insuliscan_app` is never granted. A `BEFORE DELETE` trigger writes one `audit_log` row per
+erasure naming the role, with no payload.
+
+**Consent: two different mechanisms.** `granted = false` is a *new decision* — a withdrawal.
+`correction_of_id` fixes a *mis-recorded row*. The table records what the user was shown and
+answered; it does **not** assert that consent is the lawful basis for anything (see
+`data-protection.md` §5).
 
 **Mutable** (`users`, `profiles`, `weight_change_prompts`): demographics change and a prompt's
 response arrives later. Changes belong in `audit_log`.

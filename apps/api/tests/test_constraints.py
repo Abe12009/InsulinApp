@@ -13,12 +13,14 @@ from collections.abc import Callable
 
 import pytest
 from sqlalchemy import Connection, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 
+from insuliscan_api.models import CONSENT_PURPOSES
 from tests.conftest import (
     ENGINE_INPUTS,
     T0,
     insert_audit_entry,
+    insert_consent,
     insert_dose_calculation,
     insert_glucose_reading,
     insert_injection,
@@ -523,6 +525,63 @@ def test_a_prompt_response_may_be_filled_in_later(conn: Connection) -> None:
 
 
 # --------------------------------------------------------------------------------------
+# consents
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("purpose", list(CONSENT_PURPOSES))
+def test_every_documented_consent_purpose_is_accepted(conn: Connection, purpose: str) -> None:
+    user_id = insert_user(conn)
+    insert_consent(conn, user_id, purpose=purpose)
+
+
+def test_an_unknown_consent_purpose_is_rejected(conn: Connection) -> None:
+    user_id = insert_user(conn)
+    with rejects(conn, "ck_consents_purpose"):
+        insert_consent(conn, user_id, purpose="selling_it_to_advertisers")
+
+
+@pytest.mark.parametrize("blank", ["", "   "], ids=["empty", "whitespace"])
+def test_a_consent_without_its_text_version_is_rejected(conn: Connection, blank: str) -> None:
+    """A consent whose wording is unknown cannot be evidence of anything."""
+    user_id = insert_user(conn)
+    with rejects(conn, "ck_consents_text_version"):
+        insert_consent(conn, user_id, consent_text_version=blank)
+
+
+def test_an_unknown_consent_locale_is_rejected(conn: Connection) -> None:
+    user_id = insert_user(conn)
+    with rejects(conn, "ck_consents_text_locale"):
+        insert_consent(conn, user_id, consent_text_locale="de-DE")
+
+
+def test_granted_is_required(conn: Connection) -> None:
+    user_id = insert_user(conn)
+    with rejects(conn, "granted"):
+        insert_consent(conn, user_id, granted=None)
+
+
+def test_a_consent_row_cannot_correct_itself(conn: Connection) -> None:
+    user_id = insert_user(conn)
+    consent_id = uuid.uuid4()
+    with rejects(conn, "ck_consents_not_self_correction"):
+        insert_consent(conn, user_id, id=consent_id, correction_of_id=consent_id)
+
+
+def test_withdrawal_does_not_need_a_correction_reference(conn: Connection) -> None:
+    """A withdrawal is a new decision, not a correction of the grant."""
+    user_id = insert_user(conn)
+    insert_consent(conn, user_id, granted=True)
+    withdrawal = insert_consent(conn, user_id, granted=False, decided_at=T0.replace(hour=13))
+    stored = conn.execute(
+        text("SELECT granted, correction_of_id FROM consents WHERE id = :id"),
+        {"id": withdrawal},
+    ).one()
+    assert stored.granted is False
+    assert stored.correction_of_id is None
+
+
+# --------------------------------------------------------------------------------------
 # Append-only
 # --------------------------------------------------------------------------------------
 
@@ -560,6 +619,10 @@ def _seed_injection(conn: Connection) -> uuid.UUID:
     return insert_injection(conn, insert_user(conn))
 
 
+def _seed_consent(conn: Connection) -> uuid.UUID:
+    return insert_consent(conn, insert_user(conn))
+
+
 APPEND_ONLY_CASES: dict[str, tuple[Factory, str]] = {
     "weight_measurements": (_seed_weight, "source = 'clinic'"),
     "parameter_sets": (_seed_parameter_set, "created_by = 'clinician'"),
@@ -568,6 +631,7 @@ APPEND_ONLY_CASES: dict[str, tuple[Factory, str]] = {
     "meals": (_seed_meal, "confirmed_carbs_g = 99"),
     "dose_calculations": (_seed_dose, "engine_version = '9.9.9'"),
     "injections": (_seed_injection, "units = 1"),
+    "consents": (_seed_consent, "granted = false"),
 }
 
 
@@ -663,11 +727,14 @@ def test_profiles_are_mutable(conn: Connection) -> None:
 def test_deleting_a_user_is_blocked_without_the_erasure_flag(
     committing_conn: Connection,
 ) -> None:
+    """Since 0002 this fails at the erasure trigger on `users` with insufficient_privilege,
+    rather than at a child table with restrict_violation - the gate moved earlier and now
+    covers childless users too. Role-level enforcement is in test_erasure.py."""
     user_id = insert_user(committing_conn)
     insert_glucose_reading(committing_conn, user_id)
     committing_conn.commit()
 
-    with rejects(committing_conn, "append-only"):
+    with pytest.raises(ProgrammingError, match="requires SET LOCAL insuliscan.allow_erasure"):
         committing_conn.execute(text("DELETE FROM users WHERE id = :id"), {"id": user_id})
 
 
@@ -711,8 +778,17 @@ def test_erasure_flag_lets_the_cascade_run_and_keeps_a_pseudonymised_audit_trail
         assert remaining == 0, f"{table} still holds rows after erasure"
 
     audit = committing_conn.execute(
-        text("SELECT actor_user_id, actor_pseudonym, action FROM audit_log")
+        text(
+            "SELECT actor_user_id, actor_pseudonym, action FROM audit_log "
+            "WHERE action = 'login'"
+        )
     ).one()
     assert audit.actor_user_id is None
     assert audit.actor_pseudonym == "sha256:abc123"
-    assert audit.action == "login"
+
+    # Since 0002 the erasure itself is audited by the database, not just the prior activity.
+    erase = committing_conn.execute(
+        text("SELECT row_id, before, after FROM audit_log WHERE action = 'erase_user'")
+    ).one()
+    assert erase.row_id == user_id
+    assert (erase.before, erase.after) == (None, None)

@@ -1,7 +1,12 @@
 # ADR 0004 - Append-only clinical events and immutable versioned parameters
 
-- **Status:** accepted
+- **Status:** accepted; extended by [ADR 0005](0005-consent-views-and-erasure-roles.md)
 - **Date:** 2026-10-01
+
+> **ADR 0005 acts on two predictions made below.** The "every read must exclude superseded rows"
+> cost is now mitigated by `current_*` views, and the erasure escape hatch — described here as
+> deliberate but enforced only by convention — now requires membership of a dedicated role and
+> audits itself.
 
 ## Context
 

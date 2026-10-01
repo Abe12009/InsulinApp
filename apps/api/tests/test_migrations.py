@@ -16,6 +16,7 @@ EXPECTED_TRIGGERS = {
     "trg_weight_change_prompts_updated_at",
     "trg_parameter_segments_coverage",
     "trg_parameter_sets_coverage",
+    "trg_users_erasure_audit",
     *(f"trg_{table}_append_only" for table in models.APPEND_ONLY_TABLES),
 }
 
@@ -23,13 +24,59 @@ EXPECTED_FUNCTIONS = {
     "forbid_update_delete",
     "check_parameter_set_coverage",
     "set_updated_at",
+    "log_user_erasure",
 }
+
+EXPECTED_VIEWS = set(models.CURRENT_VIEWS.values())
+
+EXPECTED_ROLES = {models.APP_ROLE, models.ERASURE_ROLE}
 
 
 def test_every_table_exists(migrated_engine: Engine) -> None:
     present = set(inspect(migrated_engine).get_table_names())
     assert set(ALL_TABLES) <= present
     assert set(metadata.tables) <= present
+
+
+def test_every_current_view_exists(migrated_engine: Engine) -> None:
+    present = set(inspect(migrated_engine).get_view_names())
+    assert EXPECTED_VIEWS <= present
+
+
+def test_the_views_are_not_mistaken_for_tables(migrated_engine: Engine) -> None:
+    """A view in get_table_names() would make the drift test want to drop it."""
+    assert EXPECTED_VIEWS & set(inspect(migrated_engine).get_table_names()) == set()
+
+
+def test_the_roles_exist_and_the_app_role_cannot_erase(migrated_engine: Engine) -> None:
+    with migrated_engine.connect() as conn:
+        found = {
+            row[0]
+            for row in conn.execute(
+                text("SELECT rolname FROM pg_roles WHERE rolname LIKE 'insuliscan%'")
+            )
+        }
+        assert EXPECTED_ROLES <= found
+        # The app role must NOT be a member of the erasure role, now or ever.
+        app_can_erase = conn.execute(
+            text("SELECT pg_has_role(:app, :erasure, 'member')"),
+            {"app": models.APP_ROLE, "erasure": models.ERASURE_ROLE},
+        ).scalar()
+        assert app_can_erase is False
+
+
+def test_the_erasure_role_grant_is_not_admin_option(migrated_engine: Engine) -> None:
+    """With ADMIN OPTION the app role could grant itself the erasure role."""
+    with migrated_engine.connect() as conn:
+        admin_grants = conn.execute(
+            text(
+                "SELECT count(*) FROM pg_auth_members m "
+                "JOIN pg_roles r ON r.oid = m.roleid "
+                "WHERE r.rolname = :erasure AND m.admin_option"
+            ),
+            {"erasure": models.ERASURE_ROLE},
+        ).scalar()
+        assert admin_grants == 0
 
 
 def test_btree_gist_extension_installed(migrated_engine: Engine) -> None:
@@ -93,8 +140,13 @@ def test_generated_columns_are_stored(migrated_engine: Engine) -> None:
     with migrated_engine.connect() as conn:
         rows = conn.execute(
             text(
-                "SELECT table_name, column_name, is_generated FROM information_schema.columns "
-                "WHERE column_name IN ('manual_override', 'change_pct')"
+                "SELECT c.table_name, c.column_name, c.is_generated "
+                "FROM information_schema.columns c "
+                "JOIN information_schema.tables t "
+                "  ON t.table_name = c.table_name AND t.table_schema = c.table_schema "
+                "WHERE c.column_name IN ('manual_override', 'change_pct') "
+                # the current_* views expose the same columns, un-generated
+                "  AND t.table_type = 'BASE TABLE'"
             )
         ).all()
     assert {(t, c): g for t, c, g in rows} == {
@@ -149,6 +201,9 @@ def test_downgrade_removes_everything(database_url: str, migrated_engine: Engine
 
         scratch = create_engine(scratch_url)
         assert set(ALL_TABLES) <= set(inspect(scratch).get_table_names())
+        # 0002 -> 0001 -> 0002 must round-trip before the full teardown.
+        command.downgrade(config, "0001")
+        command.upgrade(config, "head")
         command.downgrade(config, "base")
         with scratch.connect() as conn:
             remaining = set(inspect(scratch).get_table_names()) - {"alembic_version"}
