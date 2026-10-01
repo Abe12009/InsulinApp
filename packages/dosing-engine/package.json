@@ -1,0 +1,22 @@
+{
+  "name": "@insuliscan/dosing-engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic, pure-function insulin bolus calculator. Prototype only - NOT for real dosing.",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "^5.0.3",
+    "fast-check": "^3.23.2",
+    "typescript": "^5.7.2",
+    "vitest": "^5.0.3"
+  }
+}
