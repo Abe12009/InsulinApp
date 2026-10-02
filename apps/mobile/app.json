@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "name": "InsuliScan (prototype)",
+    "slug": "insuliscan-prototype",
+    "version": "0.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": { "supportsTablet": false },
+    "android": { "package": "ai.insuliscan.prototype" }
+  }
+}

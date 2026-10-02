@@ -19,6 +19,23 @@ jobs:
       # which fails this job.
       - run: npm run coverage
 
+  mobile:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+        working-directory: .
+      - run: npm run typecheck
+      - run: npm run lint
+      # Storage tests use node:sqlite, so Node 22 is a hard requirement here.
+      - run: npm test
+
   api-schema:
     runs-on: ubuntu-latest
     services:

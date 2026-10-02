@@ -11,3 +11,11 @@ dist/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Expo
+.expo/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
