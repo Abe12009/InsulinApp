@@ -13,6 +13,8 @@
  * obligation 4 - and refuse to dose on an age we can no longer bound.
  */
 
+import { MAX_READING_AGE_MINUTES } from '@insuliscan/dosing-engine';
+
 /** Beyond this much drift, reading ages are no longer trustworthy. */
 export const MAX_TOLERATED_SKEW_MS = 2 * 60_000;
 
@@ -62,3 +64,15 @@ export const formatAge = (ageMinutes: number): string => {
   if (whole === 1) return '1 min ago';
   return `${whole} min ago`;
 };
+
+/**
+ * Would the engine refuse this reading as stale?
+ *
+ * The limit is imported from the engine rather than re-declared, so the app cannot drift from the
+ * rule it is meant to anticipate. Used for two things: refusing to offer a reading the engine
+ * would reject, and expiring an abandoned draft.
+ */
+export const readingIsStale = (measuredAtMs: number, nowMs: number): boolean =>
+  minutesBetween(measuredAtMs, nowMs) > MAX_READING_AGE_MINUTES;
+
+export { MAX_READING_AGE_MINUTES };

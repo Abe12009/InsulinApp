@@ -12,17 +12,25 @@
  * It does no dose arithmetic. See src/engine.ts.
  */
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { SafeAreaView, StyleSheet, Text } from 'react-native';
+import { AppState, SafeAreaView, StyleSheet, Text } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
-import { clockIsUntrustworthy, clock as defaultClock, minutesBetween } from './src/clock';
+import {
+  clockIsUntrustworthy,
+  clock as defaultClock,
+  minutesBetween,
+  readingIsStale,
+} from './src/clock';
 import type { Clock } from './src/clock';
 import { Notice, Screen } from './src/components';
 import { ENGINE_VERSION, requestDose } from './src/engine';
+import { LARGE_MEAL_CARBS_G } from './src/thresholds';
 import { newId } from './src/ids';
 import type { SqlDriver } from './src/db/driver';
 import {
+  correctInjection,
   getCurrentParameterSet,
+  latestInjection,
   migrate,
   saveDoseCalculation,
   saveGlucoseEntry,
@@ -30,7 +38,7 @@ import {
   saveMeal,
   saveParameterSet,
 } from './src/db/repo';
-import type { ParameterSet } from './src/db/repo';
+import type { LoggedInjection, ParameterSet } from './src/db/repo';
 import { initialState, reduce } from './src/flow/state';
 import {
   CarbsScreen,
@@ -38,9 +46,17 @@ import {
   GlucoseAgeScreen,
   GlucoseEchoScreen,
   GlucoseScreen,
+  GlucoseTooOldScreen,
+  LargeMealConfirmScreen,
   SetupScreen,
 } from './src/screens/entry';
-import { DoneScreen, HardConfirmScreen, InjectionScreen } from './src/screens/confirmAndInject';
+import {
+  CorrectInjectionScreen,
+  DoneScreen,
+  HardConfirmScreen,
+  InjectionScreen,
+  LogEarlierInjectionScreen,
+} from './src/screens/confirmAndInject';
 import { ResultScreen } from './src/screens/ResultScreen';
 
 export interface AppProps {
@@ -54,6 +70,8 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
   const [parameterSet, setParameterSet] = useState<ParameterSet | null>(null);
   const [ready, setReady] = useState(false);
   const [clockWarning, setClockWarning] = useState(false);
+  const [draftExpired, setDraftExpired] = useState(false);
+  const [lastInjection, setLastInjection] = useState<LoggedInjection | null>(null);
   /** Guards against persisting the same calculation twice if the screen re-renders. */
   const persistedCalculation = useRef<string | null>(null);
 
@@ -63,14 +81,38 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
     void (async () => {
       await migrate(driver);
       const existing = await getCurrentParameterSet(driver);
+      const injection = await latestInjection(driver);
       if (cancelled) return;
       setParameterSet(existing);
+      setLastInjection(injection);
       setReady(true);
     })();
     return () => {
       cancelled = true;
     };
   }, [driver]);
+
+  /**
+   * Draft expiry. A flow left open while the phone is in a pocket must not come back usable: by
+   * the time the user returns, the reading may be well past the engine's 15-minute limit.
+   *
+   * Only the backgrounded case needs code. A KILLED app already loses the draft, because the
+   * flow lives in this reducer and nothing persists it.
+   *
+   * The state update happens in the subscription callback rather than synchronously in the
+   * effect, which is what `react-hooks/set-state-in-effect` is about.
+   */
+  const measuredAt = state.glucoseMeasuredAt;
+  useEffect(() => {
+    if (measuredAt === null) return;
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') return;
+      if (!readingIsStale(measuredAt, clock.now())) return;
+      setDraftExpired(true);
+      dispatch({ type: 'RESET_READING' });
+    });
+    return () => subscription.remove();
+  }, [clock, measuredAt]);
 
   if (!driver || !ready) {
     return (
@@ -128,6 +170,18 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
     dispatch({ type: 'RESULT_READY', result, doseCalculationId: id });
   };
 
+  /**
+   * The ONLY route into a result. Both the plain carb confirmation and the large-meal gate call
+   * this, so there is no path that reaches a dose without the meal row being written first.
+   */
+  const proceedToResult = async (mealId: string) => {
+    await runCalculation(mealId);
+  };
+
+  const refreshLastInjection = async () => {
+    setLastInjection(await latestInjection(driver));
+  };
+
   const suggestedUnits =
     state.result !== null &&
     (state.result.kind === 'RECOMMENDATION' ||
@@ -164,9 +218,22 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
               body="The age of your last reading can no longer be trusted, so it was discarded. Please test again."
             />
           )}
+          {draftExpired && (
+            <Notice
+              tone="warn"
+              testID="draft-expired"
+              title="Your reading expired while the app was away."
+              body="More than 15 minutes passed, so the entry was discarded rather than dosed on. Please test again."
+            />
+          )}
           <GlucoseScreen
+            lastInjection={lastInjection}
+            now={clock.now()}
+            onCorrectInjection={() => dispatch({ type: 'CORRECT_LAST_INJECTION' })}
+            onLogEarlierInjection={() => dispatch({ type: 'LOG_EARLIER_INJECTION' })}
             onSubmit={(valueMgdl) => {
               setClockWarning(false);
+              setDraftExpired(false);
               dispatch({ type: 'GLUCOSE_TYPED', valueMgdl });
             }}
           />
@@ -201,7 +268,13 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
               entryId: entry.id,
             });
           }}
+          onTooOld={() => dispatch({ type: 'GLUCOSE_TOO_OLD' })}
         />
+      );
+
+    case 'glucoseTooOld':
+      return (
+        <GlucoseTooOldScreen onTakeNewReading={() => dispatch({ type: 'RESET_READING' })} />
       );
 
     case 'carbs':
@@ -224,7 +297,71 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
               clock.now(),
             );
             dispatch({ type: 'CONFIRM_CARBS', mealId });
-            await runCalculation(mealId);
+            // The reducer decides whether the large-meal gate comes next; only calculate when
+            // it does not, so a big meal cannot reach a dose on this tap.
+            if ((state.carbsGrams ?? 0) <= LARGE_MEAL_CARBS_G) {
+              await proceedToResult(mealId);
+            }
+          }}
+        />
+      );
+
+    case 'largeMealConfirm':
+      return (
+        <LargeMealConfirmScreen
+          grams={state.carbsGrams ?? 0}
+          onEdit={() => dispatch({ type: 'CARBS_ECHO_REJECTED' })}
+          onConfirm={async () => {
+            dispatch({ type: 'CONFIRM_LARGE_MEAL' });
+            if (state.mealId !== null) await proceedToResult(state.mealId);
+          }}
+        />
+      );
+
+    case 'correctInjection':
+      if (lastInjection === null) {
+        return <Screen title="Nothing to correct">{null}</Screen>;
+      }
+      return (
+        <CorrectInjectionScreen
+          original={lastInjection}
+          penIncrement={parameterSet?.penIncrement ?? 0.5}
+          ageMinutes={minutesBetween(lastInjection.injectedAt, clock.now())}
+          onCancel={() => dispatch({ type: 'INJECTION_LOG_UPDATED' })}
+          onSave={async (units, minutesAgo) => {
+            const now = clock.now();
+            await correctInjection(
+              driver,
+              lastInjection,
+              { units, injectedAt: now - minutesAgo * 60_000 },
+              now,
+            );
+            await refreshLastInjection();
+            dispatch({ type: 'INJECTION_LOG_UPDATED' });
+          }}
+        />
+      );
+
+    case 'logEarlierInjection':
+      return (
+        <LogEarlierInjectionScreen
+          penIncrement={parameterSet?.penIncrement ?? 0.5}
+          onCancel={() => dispatch({ type: 'INJECTION_LOG_UPDATED' })}
+          onSave={async (units, minutesAgo) => {
+            const now = clock.now();
+            await saveInjection(
+              driver,
+              {
+                // No calculation produced this one: it happened before the app was opened.
+                doseCalculationId: null,
+                units,
+                insulinType: parameterSet?.insulinType ?? 'rapid_aspart',
+                injectedAt: now - minutesAgo * 60_000,
+              },
+              now,
+            );
+            await refreshLastInjection();
+            dispatch({ type: 'INJECTION_LOG_UPDATED' });
           }}
         />
       );
@@ -244,6 +381,7 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
           onLogInjection={() => dispatch({ type: 'GO_TO_INJECTION' })}
           onHardConfirm={() => dispatch({ type: 'GO_TO_HARD_CONFIRM' })}
           onTakeNewReading={() => dispatch({ type: 'RESET_READING' })}
+          onBack={() => dispatch({ type: 'GO_BACK_TO_CARBS' })}
         />
       );
 
@@ -259,7 +397,7 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
           acknowledged={state.hardConfirmationAcknowledged}
           onAcknowledge={() => dispatch({ type: 'ACKNOWLEDGE_HARD_CONFIRMATION' })}
           onConfirm={() => dispatch({ type: 'HARD_CONFIRMATION_GIVEN' })}
-          onCancel={() => dispatch({ type: 'RESET_READING' })}
+          onBack={() => dispatch({ type: 'GO_BACK_TO_CARBS' })}
         />
       );
 
@@ -267,6 +405,7 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
       return (
         <InjectionScreen
           suggestedUnits={suggestedUnits}
+          penIncrement={parameterSet?.penIncrement ?? 0.5}
           onSkip={() => dispatch({ type: 'START_OVER' })}
           onLog={async (units) => {
             const now = clock.now();
@@ -280,6 +419,7 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
               },
               now,
             );
+            await refreshLastInjection();
             dispatch({ type: 'INJECTION_LOGGED' });
           }}
         />

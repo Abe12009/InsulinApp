@@ -47,8 +47,20 @@ const walkToResult = async (glucose: string, carbs: string, ageTestId = 'age-0')
 
   await waitFor(() => expect(screen.getByTestId('carbs-echo')).toBeOnTheScreen());
   await fireEvent.press(screen.getByTestId('confirm-carbs'));
+
+  // Above LARGE_MEAL_CARBS_G an extra gate appears; the reducer decides, not the caller.
+  if (screen.queryByTestId('large-meal-screen') !== null) {
+    await fireEvent.press(screen.getByTestId('confirm-large-meal'));
+  }
   await waitFor(() => expect(screen.getByTestId('result-screen')).toBeOnTheScreen());
   return view;
+};
+
+/** The injection field starts empty now, so a dose has to be typed before it can be logged. */
+const logInjection = async (units: string) => {
+  await waitFor(() => expect(screen.getByTestId('injection-input')).toBeOnTheScreen());
+  await fireEvent.changeText(screen.getByTestId('injection-input'), units);
+  await fireEvent.press(screen.getByTestId('log-injection'));
 };
 
 describe('the happy path', () => {
@@ -102,6 +114,96 @@ describe('an injection is recorded only on the explicit tap', () => {
     await fireEvent.press(screen.getByTestId('skip-injection'));
     await waitFor(() => expect(screen.getByTestId('glucose-input')).toBeOnTheScreen());
     expect(await countRows(db, 'injections')).toBe(0);
+  });
+});
+
+describe('the injection screen does not lead the user', () => {
+  const openInjection = async () => {
+    await walkToResult('180', '60');
+    await fireEvent.press(screen.getByTestId('go-to-injection'));
+    await waitFor(() => expect(screen.getByTestId('injection-input')).toBeOnTheScreen());
+  };
+
+  it('starts empty, with the suggestion as text rather than as a value', async () => {
+    await openInjection();
+    expect(screen.getByTestId('injection-input')).toHaveDisplayValue('');
+    // the suggestion is visible, but not sitting in the box waiting to be accepted
+    expect(screen.getByTestId('suggested-dose-text')).toHaveTextContent('7.5 U', {
+      exact: false,
+    });
+    expect(screen.getByTestId('log-injection')).toBeDisabled();
+    expect(screen.queryByTestId('injection-echo')).toBeNull();
+  });
+
+  it('echoes the typed dose in large type', async () => {
+    await openInjection();
+    await fireEvent.changeText(screen.getByTestId('injection-input'), '6.5');
+    expect(screen.getByTestId('injection-echo')).toHaveTextContent('6.5', { exact: false });
+    expect(screen.getByTestId('log-injection')).toBeEnabled();
+  });
+
+  it.each(['6.3', '6.1', '0.25', '7.75'])(
+    'rejects %s, which a 0.5 U pen cannot dial',
+    async (typed) => {
+      await openInjection();
+      await fireEvent.changeText(screen.getByTestId('injection-input'), typed);
+      expect(screen.getByTestId('increment-notice')).toHaveTextContent('0.5 U steps', {
+        exact: false,
+      });
+      expect(screen.getByTestId('log-injection')).toBeDisabled();
+      expect(screen.queryByTestId('injection-echo')).toBeNull();
+    },
+  );
+
+  it.each(['0.5', '6.5', '7', '7.0', '12'])('accepts %s on a 0.5 U pen', async (typed) => {
+    await openInjection();
+    await fireEvent.changeText(screen.getByTestId('injection-input'), typed);
+    expect(screen.queryByTestId('increment-notice')).toBeNull();
+    expect(screen.getByTestId('log-injection')).toBeEnabled();
+  });
+
+  it('a 1 U pen rejects half units', async () => {
+    await seedParameters(db, { penIncrement: 1 });
+    await renderApp(db);
+    await waitFor(() => expect(screen.getByTestId('continue-to-glucose')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('continue-to-glucose'));
+    await fireEvent.changeText(screen.getByTestId('glucose-input'), '180');
+    await fireEvent.press(screen.getByTestId('submit-glucose'));
+    await waitFor(() => expect(screen.getByTestId('confirm-glucose')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('confirm-glucose'));
+    await waitFor(() => expect(screen.getByTestId('age-0')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('age-0'));
+    await waitFor(() => expect(screen.getByTestId('carbs-input')).toBeOnTheScreen());
+    await fireEvent.changeText(screen.getByTestId('carbs-input'), '60');
+    await fireEvent.press(screen.getByTestId('submit-carbs'));
+    await waitFor(() => expect(screen.getByTestId('confirm-carbs')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('confirm-carbs'));
+    await waitFor(() => expect(screen.getByTestId('result-screen')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('go-to-injection'));
+    await waitFor(() => expect(screen.getByTestId('injection-input')).toBeOnTheScreen());
+
+    await fireEvent.changeText(screen.getByTestId('injection-input'), '6.5');
+    expect(screen.getByTestId('increment-notice')).toHaveTextContent('whole number', {
+      exact: false,
+    });
+    expect(screen.getByTestId('log-injection')).toBeDisabled();
+
+    await fireEvent.changeText(screen.getByTestId('injection-input'), '7');
+    expect(screen.queryByTestId('increment-notice')).toBeNull();
+    expect(screen.getByTestId('log-injection')).toBeEnabled();
+  });
+
+  it('shows both numbers side by side when they differ', async () => {
+    await openInjection();
+    await fireEvent.changeText(screen.getByTestId('injection-input'), '6.5');
+    expect(screen.getByTestId('compare-suggested')).toHaveTextContent('7.5 U', { exact: false });
+    expect(screen.getByTestId('compare-entered')).toHaveTextContent('6.5 U', { exact: false });
+  });
+
+  it('does not flag a difference when the dose matches', async () => {
+    await openInjection();
+    await fireEvent.changeText(screen.getByTestId('injection-input'), '7.5');
+    expect(screen.queryByTestId('injection-differs')).toBeNull();
   });
 });
 
@@ -167,12 +269,33 @@ describe('lockout', () => {
 });
 
 describe('refusal', () => {
-  it('a stale reading is refused with the fix, and no dose is shown', async () => {
-    const view = await walkToResult('180', '60', 'age-20');
-    expect(screen.getByTestId('variant-refused')).toBeOnTheScreen();
-    expect(screen.getByTestId('refusal-reason')).toHaveTextContent('GLUCOSE_READING_STALE', { exact: false });
-    expect(screen.getByTestId('refusal-notice')).toHaveTextContent('take a fresh reading', { exact: false });
+  it('a reading the engine would call stale never reaches it', async () => {
+    // The 15-minute staleness refusal is still proved end to end by the Back-after-expiry test
+    // in navigation.test.tsx; this path is the one the app heads off beforehand.
+    await seedParameters(db);
+    const view = await renderApp(db);
+    await waitFor(() => expect(screen.getByTestId('continue-to-glucose')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('continue-to-glucose'));
+    await fireEvent.changeText(screen.getByTestId('glucose-input'), '180');
+    await fireEvent.press(screen.getByTestId('submit-glucose'));
+    await waitFor(() => expect(screen.getByTestId('confirm-glucose')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('confirm-glucose'));
+
+    await waitFor(() => expect(screen.getByTestId('age-too-old')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('age-too-old'));
+
+    // a dead end, not a refusal: nothing calculated, nothing stored, no dose anywhere
+    await waitFor(() => expect(screen.getByTestId('too-old-notice')).toBeOnTheScreen());
+    expect(screen.queryByTestId('variant-refused')).toBeNull();
+    expect(screen.queryByTestId('result-screen')).toBeNull();
     expect(allText(view.toJSON())).not.toMatch(DOSE_PATTERN);
+    expect(await countRows(db, 'glucose_entries')).toBe(0);
+    expect(await countRows(db, 'dose_calculations')).toBe(0);
+    expect(await countRows(db, 'meals')).toBe(0);
+
+    await fireEvent.press(screen.getByTestId('take-new-reading'));
+    await waitFor(() => expect(screen.getByTestId('glucose-input')).toBeOnTheScreen());
+    expect(screen.getByTestId('glucose-input')).toHaveDisplayValue('');
   });
 
   it('an implausibly large carb entry is refused as a likely typing slip', async () => {
@@ -242,8 +365,7 @@ describe('nothing is ever prefilled', () => {
   it('a second pass starts with empty glucose and carbs', async () => {
     await walkToResult('180', '60');
     await fireEvent.press(screen.getByTestId('go-to-injection'));
-    await waitFor(() => expect(screen.getByTestId('log-injection')).toBeOnTheScreen());
-    await fireEvent.press(screen.getByTestId('log-injection'));
+    await logInjection('7.5');
     await waitFor(() => expect(screen.getByTestId('start-over')).toBeOnTheScreen());
     await fireEvent.press(screen.getByTestId('start-over'));
 
@@ -315,9 +437,7 @@ describe('insulin on board comes from the injection log', () => {
     // correction (300-110)/50 = 3.8 U, no IOB yet; 3.8/0.5 = 7.6 so it rounds UP to 4.0
     expect(screen.getByTestId('dose-units')).toHaveTextContent('4.0', { exact: false });
     await fireEvent.press(screen.getByTestId('go-to-injection'));
-    await waitFor(() => expect(screen.getByTestId('log-injection')).toBeOnTheScreen());
-    await fireEvent.changeText(screen.getByTestId('injection-input'), '4.0');
-    await fireEvent.press(screen.getByTestId('log-injection'));
+    await logInjection('4.0');
     await waitFor(async () => expect(await countRows(db, 'injections')).toBe(1));
 
     const events = await db.all<{ units: number; injected_at: number }>(

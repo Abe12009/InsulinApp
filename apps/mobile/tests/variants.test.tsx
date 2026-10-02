@@ -43,6 +43,7 @@ const renderResult = async (result: DoseResult) =>
       onLogInjection={noop}
       onHardConfirm={noop}
       onTakeNewReading={noop}
+      onBack={noop}
     />,
   );
 

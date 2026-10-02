@@ -5,6 +5,8 @@
 import { render } from '@testing-library/react-native';
 import type { RenderResult } from '@testing-library/react-native';
 
+import type { PenIncrement } from '@insuliscan/dosing-engine';
+
 import { AppFlow } from '../App';
 import type { Clock } from '../src/clock';
 import { openNodeDriver } from '../src/db/node';
@@ -42,18 +44,27 @@ export const freshDb = async (): Promise<TestDb> => {
   return { driver, close: driver.close };
 };
 
-export const DEFAULT_PARAMETERS = {
+export interface SeedParameters {
+  icr: number;
+  isf: number;
+  targetGlucoseMgdl: number;
+  penIncrement: PenIncrement;
+  insulinType: string;
+  iobDurationMinutes: number;
+}
+
+export const DEFAULT_PARAMETERS: SeedParameters = {
   icr: 10,
   isf: 50,
   targetGlucoseMgdl: 110,
-  penIncrement: 0.5 as const,
+  penIncrement: 0.5,
   insulinType: 'rapid_aspart',
   iobDurationMinutes: 240,
 };
 
 export const seedParameters = async (
   driver: SqlDriver,
-  overrides: Partial<typeof DEFAULT_PARAMETERS> = {},
+  overrides: Partial<SeedParameters> = {},
   now = T0,
 ) => saveParameterSet(driver, { ...DEFAULT_PARAMETERS, ...overrides }, now);
 

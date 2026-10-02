@@ -11,13 +11,19 @@
  */
 import type { DoseResult } from '@insuliscan/dosing-engine';
 
+import { LARGE_MEAL_CARBS_G } from '../thresholds';
+
 export type Step =
   | 'setup'
   | 'glucose'
   | 'glucoseEcho'
   | 'glucoseAge'
+  | 'glucoseTooOld'
   | 'carbs'
   | 'confirmCarbs'
+  | 'largeMealConfirm'
+  | 'correctInjection'
+  | 'logEarlierInjection'
   | 'result'
   | 'hardConfirm'
   | 'injection'
@@ -63,6 +69,12 @@ export type FlowAction =
   | { type: 'GLUCOSE_ECHO_REJECTED' }
   | { type: 'GLUCOSE_ECHO_CONFIRMED' }
   | { type: 'GLUCOSE_AGE_CHOSEN'; ageMinutes: number; measuredAt: number; entryId: string }
+  | { type: 'GLUCOSE_TOO_OLD' }
+  | { type: 'CONFIRM_LARGE_MEAL' }
+  | { type: 'GO_BACK_TO_CARBS' }
+  | { type: 'CORRECT_LAST_INJECTION' }
+  | { type: 'LOG_EARLIER_INJECTION' }
+  | { type: 'INJECTION_LOG_UPDATED' }
   | { type: 'CARBS_TYPED'; grams: number; method: 'keypad' | 'slider' }
   | { type: 'CARBS_ECHO_REJECTED' }
   | { type: 'CONFIRM_CARBS'; mealId: string }
@@ -93,6 +105,11 @@ export const reduce = (state: FlowState, action: FlowAction): FlowState => {
     case 'GLUCOSE_ECHO_CONFIRMED':
       return { ...state, step: 'glucoseAge' };
 
+    case 'GLUCOSE_TOO_OLD':
+      // Dead end on purpose: the app knows the reading is unusable, so it never stores it and
+      // never asks the engine. Nothing is created on this path - not even a REFUSED result.
+      return { ...state, step: 'glucoseTooOld', glucoseMgdl: null };
+
     case 'GLUCOSE_AGE_CHOSEN':
       return {
         ...state,
@@ -116,7 +133,18 @@ export const reduce = (state: FlowState, action: FlowAction): FlowState => {
 
     case 'CONFIRM_CARBS':
       // The only transition that sets carbsUserConfirmed. The engine refuses without it.
-      return { ...state, step: 'result', carbsUserConfirmed: true, mealId: action.mealId };
+      //
+      // The large-meal gate is decided HERE rather than by a screen, so there is no route that
+      // reaches a result without passing through it.
+      return {
+        ...state,
+        step: (state.carbsGrams ?? 0) > LARGE_MEAL_CARBS_G ? 'largeMealConfirm' : 'result',
+        carbsUserConfirmed: true,
+        mealId: action.mealId,
+      };
+
+    case 'CONFIRM_LARGE_MEAL':
+      return { ...state, step: 'result' };
 
     case 'RESULT_READY':
       return { ...state, result: action.result, doseCalculationId: action.doseCalculationId };
@@ -137,6 +165,30 @@ export const reduce = (state: FlowState, action: FlowAction): FlowState => {
 
     case 'INJECTION_LOGGED':
       return { ...state, step: 'done', injectionLogged: true };
+
+    case 'GO_BACK_TO_CARBS':
+      // Back from a result must never leave the old verdict on screen, so the result is dropped
+      // and the carbs with it. The READING is kept: re-measuring costs a test strip, and the
+      // engine still rejects it on recompute if it has gone stale meanwhile.
+      return {
+        ...state,
+        step: 'carbs',
+        carbsGrams: null,
+        carbsUserConfirmed: false,
+        mealId: null,
+        result: null,
+        doseCalculationId: null,
+        hardConfirmationAcknowledged: false,
+      };
+
+    case 'CORRECT_LAST_INJECTION':
+      return { ...state, step: 'correctInjection' };
+
+    case 'LOG_EARLIER_INJECTION':
+      return { ...state, step: 'logEarlierInjection' };
+
+    case 'INJECTION_LOG_UPDATED':
+      return { ...state, step: 'glucose' };
 
     case 'RESET_READING':
       // After a lockout or a stale reading: glucose AND carbs go, so nothing is prefilled.

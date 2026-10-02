@@ -11,7 +11,9 @@ import Slider from '@react-native-community/slider';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { BigEcho, Button, NumericField, Notice, Screen, colors } from '../components';
-import type { ParameterSet } from '../db/repo';
+import type { LoggedInjection, ParameterSet } from '../db/repo';
+import { formatAge, minutesBetween } from '../clock';
+import { LARGE_MEAL_CARBS_G } from '../thresholds';
 
 const parseNumber = (text: string): number | null => {
   if (!/^\d{1,5}(\.\d{1,2})?$/.test(text.trim())) return null;
@@ -118,12 +120,52 @@ export const SetupScreen = ({ current, onSave, onContinue }: SetupScreenProps) =
 
 // --------------------------------------------------------------------------------------
 
-export const GlucoseScreen = ({ onSubmit }: { onSubmit: (valueMgdl: number) => void }) => {
+export const GlucoseScreen = ({
+  onSubmit,
+  lastInjection,
+  now,
+  onCorrectInjection,
+  onLogEarlierInjection,
+}: {
+  onSubmit: (valueMgdl: number) => void;
+  lastInjection: LoggedInjection | null;
+  now: number;
+  onCorrectInjection: () => void;
+  onLogEarlierInjection: () => void;
+}) => {
   // Deliberately starts empty on every pass - never seeded from the last reading.
   const [text, setText] = useState('');
   const parsed = parseNumber(text);
   return (
     <Screen title="Your glucose reading">
+      <View style={styles.lastInjection} testID="last-injection">
+        {lastInjection === null ? (
+          <Text style={styles.lastInjectionText} testID="last-injection-none">
+            No injection logged yet.
+          </Text>
+        ) : (
+          <Text style={styles.lastInjectionText} testID="last-injection-summary">
+            Last injection: {lastInjection.units.toFixed(1)} U,{' '}
+            {formatAge(minutesBetween(lastInjection.injectedAt, now))}
+          </Text>
+        )}
+        <View style={styles.lastInjectionActions}>
+          {lastInjection !== null && (
+            <Button
+              label="Correct it"
+              tone="quiet"
+              testID="correct-last-injection"
+              onPress={onCorrectInjection}
+            />
+          )}
+          <Button
+            label="Log an earlier injection"
+            tone="quiet"
+            testID="log-earlier-injection"
+            onPress={onLogEarlierInjection}
+          />
+        </View>
+      </View>
       <Text style={styles.hint}>
         This app works in mg/dL only. Enter exactly what the meter shows.
       </Text>
@@ -163,27 +205,57 @@ export const GlucoseEchoScreen = ({
   </Screen>
 );
 
-const AGE_CHOICES = [0, 5, 10, 15, 20] as const;
+/** Only ages the engine will accept. Anything older takes the dead-end route instead. */
+const USABLE_AGE_CHOICES = [0, 5, 10, 15] as const;
 
 export const GlucoseAgeScreen = ({
   onChoose,
+  onTooOld,
 }: {
   onChoose: (ageMinutes: number) => void;
+  onTooOld: () => void;
 }) => (
   <Screen title="When was it taken?">
     <Text style={styles.hint}>
       A reading more than 15 minutes old cannot be used - glucose moves. This is asked rather
       than assumed because the app cannot know when you tested.
     </Text>
-    {AGE_CHOICES.map((minutes) => (
+    {USABLE_AGE_CHOICES.map((minutes) => (
       <Button
         key={minutes}
         label={minutes === 0 ? 'Just now' : `${minutes} minutes ago`}
         testID={`age-${minutes}`}
-        tone={minutes > 15 ? 'quiet' : 'action'}
         onPress={() => onChoose(minutes)}
       />
     ))}
+    <Button
+      label="More than 15 min ago"
+      tone="quiet"
+      testID="age-too-old"
+      onPress={onTooOld}
+    />
+  </Screen>
+);
+
+/**
+ * Dead end for a reading the app already knows is unusable.
+ *
+ * Nothing is stored and the engine is never called: a REFUSED result here would be the app
+ * telling the user something it knew before it asked. There is also no honest `measured_at` to
+ * record, because "more than 15 minutes" is not a time.
+ */
+export const GlucoseTooOldScreen = ({ onTakeNewReading }: { onTakeNewReading: () => void }) => (
+  <Screen title="That reading is too old">
+    <Notice
+      tone="warn"
+      testID="too-old-notice"
+      title="A reading more than 15 minutes old cannot be dosed from."
+      body="Your glucose may have moved a long way since then. Test again, and this time the result will be usable."
+    />
+    <Text style={styles.hint} testID="too-old-nothing-stored">
+      Nothing has been saved and no dose has been worked out.
+    </Text>
+    <Button label="Take a new reading" testID="take-new-reading" onPress={onTakeNewReading} />
   </Screen>
 );
 
@@ -260,7 +332,50 @@ export const ConfirmCarbsScreen = ({
   </Screen>
 );
 
+/**
+ * The extra gate for an unusually large meal. It sits AFTER the normal carb confirmation, so the
+ * friction escalates with the size rather than replacing the standard step. Reached only through
+ * the reducer, which decides on the grams - no screen can route around it.
+ */
+export const LargeMealConfirmScreen = ({
+  grams,
+  onConfirm,
+  onEdit,
+}: {
+  grams: number;
+  onConfirm: () => void;
+  onEdit: () => void;
+}) => (
+  <ScrollView testID="large-meal-screen">
+    <Screen title="Very large meal">
+      <Notice
+        tone="danger"
+        testID="large-meal-notice"
+        title={`${grams} g is more than ${LARGE_MEAL_CARBS_G} g of carbohydrate.`}
+        body="A meal this size means a large dose. Check the number once more before a dose is worked out."
+      />
+      <BigEcho value={grams} unit="grams of carbohydrate" testID="large-meal-echo" />
+      <Button
+        label={`Yes, confirm ${grams} g`}
+        testID="confirm-large-meal"
+        onPress={onConfirm}
+      />
+      <Button label="Change the amount" tone="quiet" testID="edit-large-meal" onPress={onEdit} />
+    </Screen>
+  </ScrollView>
+);
+
 const styles = StyleSheet.create({
+  lastInjection: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  lastInjectionText: { color: colors.ink, fontWeight: '600' },
+  lastInjectionActions: { flexDirection: 'row', flexWrap: 'wrap' },
   hint: { paddingHorizontal: 16, color: colors.muted, lineHeight: 20, paddingBottom: 8 },
   version: { paddingHorizontal: 16, color: colors.muted, lineHeight: 20, paddingBottom: 8 },
   fieldLabel: { fontSize: 14, color: colors.muted, marginBottom: 4, paddingHorizontal: 16 },

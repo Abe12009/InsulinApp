@@ -237,6 +237,75 @@ export const activeInsulinEvents = async (
   return rows.map((row) => ({ units: row.units, startedAt: row.injected_at }));
 };
 
+export interface LoggedInjection {
+  id: string;
+  units: number;
+  insulinType: string;
+  injectedAt: number;
+  doseCalculationId: string | null;
+}
+
+/**
+ * The most recent injection that nothing corrects - what the user should see as "last injection",
+ * and the row a correction would attach to. Same not-superseded rule as `activeInsulinEvents` and
+ * as the server's `current_injections` view.
+ */
+export const latestInjection = async (db: SqlDriver): Promise<LoggedInjection | null> => {
+  const rows = await db.all<{
+    id: string;
+    units: number;
+    insulin_type: string;
+    injected_at: number;
+    dose_calculation_id: string | null;
+  }>(
+    `SELECT id, units, insulin_type, injected_at, dose_calculation_id FROM injections i
+      WHERE NOT EXISTS (SELECT 1 FROM injections c WHERE c.correction_of_id = i.id)
+      ORDER BY injected_at DESC, recorded_at DESC
+      LIMIT 1`,
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    id: row.id,
+    units: row.units,
+    insulinType: row.insulin_type,
+    injectedAt: row.injected_at,
+    doseCalculationId: row.dose_calculation_id,
+  };
+};
+
+/**
+ * Corrects a logged injection by INSERTING a row that points at the original. The original stays
+ * exactly as recorded - it is what the user believed at the time, and the local append-only
+ * trigger would refuse an UPDATE anyway (ADR 0004).
+ *
+ * The correcting row inherits the original's insulin type and its link to the calculation, so the
+ * chain from suggestion to what was actually taken survives the correction.
+ */
+export const correctInjection = async (
+  db: SqlDriver,
+  original: LoggedInjection,
+  corrected: { units: number; injectedAt: number },
+  now: number,
+): Promise<string> => {
+  const id = newId();
+  await db.run(
+    `INSERT INTO injections
+       (id, dose_calculation_id, units, insulin_type, injected_at, recorded_at, correction_of_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      original.doseCalculationId,
+      corrected.units,
+      original.insulinType,
+      corrected.injectedAt,
+      now,
+      original.id,
+    ],
+  );
+  return id;
+};
+
 export const countRows = async (db: SqlDriver, table: string): Promise<number> => {
   const rows = await db.all<{ n: number }>(`SELECT count(*) AS n FROM ${table}`);
   return rows[0]?.n ?? 0;

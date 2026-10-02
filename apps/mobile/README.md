@@ -18,11 +18,18 @@ If a dose looks wrong, there is exactly one place to look — and it is not here
 ## The flow
 
 ```
-Setup → Glucose → echo → "how long ago?" → Carbs → Confirm carbs → Result
-                                                                     ├─ RECOMMENDATION            → Injection
-                                                                     ├─ REQUIRES_HARD_CONFIRMATION → HardConfirm → Injection
-                                                                     ├─ LOCKOUT                   → (new reading only)
-                                                                     └─ REFUSED                   → (new reading only)
+Setup → Glucose → echo → "how long ago?" ─┬─ ≤15 min → Carbs → Confirm carbs ─┬─ ≤150 g ──────────────┐
+                                          │                                   └─ >150 g → LargeMeal ─┤
+                                          └─ older   → "too old" dead end                            │
+                                                                                                     v
+                                                                                                  Result
+                                                       ├─ RECOMMENDATION             → Injection
+                                                       ├─ REQUIRES_HARD_CONFIRMATION → HardConfirm → Injection
+                                                       ├─ LOCKOUT                    → (new reading)
+                                                       └─ REFUSED                    → (new reading)
+
+Glucose entry also offers: Correct last injection · Log an earlier injection
+Result / HardConfirm / LOCKOUT all offer: Back to carbs
 ```
 
 One typed reducer (`src/flow/state.ts`) rather than a navigation library: the flow is strictly
@@ -41,9 +48,20 @@ Every refusal is shown in plain language **with the fix**, mapped in `src/copy.t
 ## Input-error guards
 
 - **mg/dL only**, with the unit rendered beside the field at all times — never a bare number box.
-- **Type-it-back echo.** Glucose and carbs are both echoed in 64 pt type for confirmation before
-  they are used or stored. This is the real guard against a decimal slip; the engine's 400 g carb
-  ceiling only catches the large ones.
+- **Type-it-back echo.** Glucose, carbs and the injected dose are all echoed in large type for
+  confirmation before they are used or stored. This is the real guard against a decimal slip; the
+  engine's 400 g carb ceiling only catches the large ones.
+- **A reading the engine would reject never reaches it.** The age question offers only ages the
+  engine accepts, plus "More than 15 min ago", which is a dead end: nothing is stored, nothing is
+  calculated, and there is no REFUSED result, because a refusal there would be the app telling the
+  user something it already knew. There is also no honest `measured_at` to write, since "more than
+  15 minutes" is not a time.
+- **A very large meal needs a second confirmation.** Above `LARGE_MEAL_CARBS_G` (150 g, in
+  `src/thresholds.ts`, flagged for clinician review) an extra screen re-states the figure in large
+  type. The reducer decides on the grams, so no screen can route around it.
+- **The injected dose must be dialable.** A value that is not a multiple of the profile's pen
+  increment is rejected with "your pen doses in 0.5 U steps — enter 6.5 or 7.0, not 6.3". This is
+  validation against the user's own pen, not dose arithmetic; the engine still owns all rounding.
 - **Nothing is ever prefilled.** Glucose and carbs start empty on every pass, including after a
   lockout, a refusal, or a completed dose. A rejected echo clears the value rather than keeping it.
 - **Carbs are confirmed explicitly.** `carbsUserConfirmed` can only become true through the
@@ -63,6 +81,21 @@ by anything on the device, which is why the reading's age is always on screen.
 Age is collected as "how long ago?" rather than a time picker: it is the quantity the 15-minute
 staleness rule actually uses, and it asks the user nothing they have to compute.
 
+The staleness limit itself is **imported from the engine** (`MAX_READING_AGE_MINUTES`) rather than
+re-declared, so the app cannot drift from the rule it is anticipating. `readingIsStale()` in
+`src/clock.ts` is the single predicate.
+
+**Drafts expire.** A flow left open while the phone is in a pocket must not come back usable. An
+`AppState` subscription checks on return to `active`: if the reading would now be stale, the draft
+is discarded back to glucose entry with a notice. A *killed* app needs no code — the flow lives in
+the reducer and nothing persists it.
+
+**Back navigation keeps the reading and clears the carbs.** Back from result, hard-confirm or
+lockout drops the verdict and the carbs but keeps the glucose reading, because re-measuring costs a
+test strip and a finger prick. That is convenience, not a bypass: the recompute goes through the
+engine with the original timestamp, so a reading that went stale while the user deliberated comes
+back REFUSED. Going back from a lockout and changing the carbs simply locks out again.
+
 ## Storage
 
 `expo-sqlite`, offline-first, mirroring the API's conventions (ADR 0004/0005): client-generated
@@ -77,8 +110,22 @@ Two write points, and only two:
 | The user taps **"I injected this dose"** | one `injections` row, with the dose actually entered |
 
 **An injection is never inferred.** Navigating to the injection screen writes nothing; only the
-tap does. The dose field is pre-filled with the suggestion but editable, and whatever is entered
-is what gets stored — a difference from the suggestion is flagged, not corrected.
+tap does.
+
+**The dose field starts empty.** The suggestion appears beside it as text, never as a value in the
+box: prefilling anchors the user to the recommended number on the one screen whose entire purpose
+is to record what they actually did. When the entered dose differs, both numbers are shown side by
+side and the difference is flagged, not corrected.
+
+**Corrections are rows, not edits.** The glucose screen shows the last logged injection and offers
+*Correct it* and *Log an earlier injection*. A correction INSERTs a row pointing at the original
+via `correction_of_id`, carrying the original's insulin type and its link to the calculation; the
+original stays exactly as recorded, because it is what the user believed at the time. The local
+append-only trigger would refuse an UPDATE anyway.
+
+**What the engine sees as insulin-on-board is the logged dose, not the suggested one** — corrected
+values included, superseded rows excluded, retrospective entries counted at their backdated time.
+That is the whole of `tests/injectionLog.test.tsx`.
 
 Parameter edits **always insert a new version**. There is no update path, and an `UPDATE` would be
 refused by the trigger anyway.
@@ -88,7 +135,7 @@ refused by the trigger anyway.
 ```bash
 npm run typecheck     # tsc --noEmit
 npm run lint          # eslint
-npm test              # jest + React Native Testing Library, 65 tests
+npm test              # jest + React Native Testing Library, 111 tests
 npm start             # expo (not exercised in CI; see below)
 ```
 
@@ -109,3 +156,8 @@ suite passing is not the same as having seen it run.
 - **SQLite row triggers do not fire on zero-row statements.** An `UPDATE` matching nothing
   succeeds silently — there is nothing to protect, but it surprises a test that forgets to seed.
 - **Adding a screen means handling it in the reducer's `Step` union**, which is exhaustive.
+- **Do not write a ref during render** (`react-hooks/refs`). The AppState subscription reads the
+  reading timestamp from its effect closure and re-subscribes when it changes, which is cheaper
+  than it sounds: it changes once per flow.
+- **`PRAGMA foreign_keys = ON` is on**, so a test that invents a `dose_calculation_id` fails with
+  "FOREIGN KEY constraint failed" rather than quietly storing a dangling link.

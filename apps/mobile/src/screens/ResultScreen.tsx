@@ -19,6 +19,7 @@ export interface ResultScreenProps {
   onLogInjection: () => void;
   onHardConfirm: () => void;
   onTakeNewReading: () => void;
+  onBack: () => void;
 }
 
 export const ResultScreen = ({
@@ -27,6 +28,7 @@ export const ResultScreen = ({
   onLogInjection,
   onHardConfirm,
   onTakeNewReading,
+  onBack,
 }: ResultScreenProps) => (
   <ScrollView style={styles.screen} testID="result-screen">
     <PrototypeBanner />
@@ -35,7 +37,7 @@ export const ResultScreen = ({
         Reading taken {glucoseAgeMinutes < 1 ? 'just now' : `${Math.floor(glucoseAgeMinutes)} min ago`}
       </Text>
     )}
-    {renderVariant(result, { onLogInjection, onHardConfirm, onTakeNewReading })}
+    {renderVariant(result, { onLogInjection, onHardConfirm, onTakeNewReading, onBack })}
   </ScrollView>
 );
 
@@ -45,6 +47,7 @@ const renderVariant = (
     onLogInjection: () => void;
     onHardConfirm: () => void;
     onTakeNewReading: () => void;
+    onBack: () => void;
   },
 ) => {
   switch (result.kind) {
@@ -64,6 +67,12 @@ const renderVariant = (
             label="I injected a dose"
             onPress={actions.onLogInjection}
             testID="go-to-injection"
+          />
+          <Button
+            label="Change the carbs"
+            tone="quiet"
+            onPress={actions.onBack}
+            testID="back-to-carbs"
           />
           <Text style={styles.foot}>
             Nothing is logged as injected until you tap that and enter what you actually dialled.
@@ -94,6 +103,12 @@ const renderVariant = (
             onPress={actions.onHardConfirm}
             testID="go-to-hard-confirm"
           />
+          <Button
+            label="Change the carbs"
+            tone="quiet"
+            onPress={actions.onBack}
+            testID="back-to-carbs"
+          />
         </View>
       );
 
@@ -120,8 +135,15 @@ const renderVariant = (
             onPress={actions.onTakeNewReading}
             testID="take-new-reading"
           />
+          <Button
+            label="Change the carbs"
+            tone="quiet"
+            onPress={actions.onBack}
+            testID="back-to-carbs"
+          />
           <Text style={styles.foot}>
-            You cannot continue from here without entering a fresh glucose reading.
+            You cannot get a dose from here without entering a fresh glucose reading - going back
+            to the carbs will simply lock out again while your glucose is low.
           </Text>
         </View>
       );
