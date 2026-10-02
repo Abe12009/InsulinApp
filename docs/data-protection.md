@@ -8,9 +8,10 @@
 > **The prototype holds synthetic data only.** No real patient data may enter this schema until
 > the OPEN items below are closed.
 
-Scope: `apps/api` PostgreSQL schema. Jurisdictions assumed relevant: **Morocco (Law 09-08)**
-because that is the intended first market, and **GDPR (EU 2016/679)** because EU users or EU
-hosting would bring it in.
+Scope: `apps/api` PostgreSQL schema, plus the meal-photograph questions in §7 items 16-21 which
+come from the CV planning phase ([cv-plan.md](cv-plan.md) §4). Jurisdictions assumed relevant:
+**Morocco (Law 09-08)** because that is the intended first market, and **GDPR (EU 2016/679)**
+because EU users or EU hosting would bring it in.
 
 ## 1. Column classification
 
@@ -255,3 +256,36 @@ Nothing below is answerable by this repository. **Items 6, 7 and 13 are for a Mo
     consented and the system says they have not. For analytics that is the safe error; for
     `health_data_processing`, where withdrawal may stop the app working, it is less obviously so.
     Whether "fail closed" is the right default for every purpose is part of open question 6.
+
+### Meal photographs (added for the CV planning phase — see [cv-plan.md](cv-plan.md) §4)
+
+No photo has been captured or processed. These are the questions to close **before** any is.
+
+16. **Is a meal photograph health data under Art. 9 / Law 09-08 sensitive data in this context?**
+    The image is of food, but it is created *in order to compute an insulin dose* and is stored
+    against a user who is by definition an insulin user. Our working assumption is that it is
+    health data by purpose and inference, and should be treated as such. A lawyer should confirm or
+    correct that, because it decides whether photo processing needs the stricter regime.
+17. **Does sending a photo to a hosted model constitute a cross-border transfer requiring CNDP
+    authorisation**, and does it survive the Law 09-08 restrictions on transfer to countries without
+    an adequate level of protection? This is the question that decides on-device versus server, and
+    therefore which CV approach is viable at all. A hosted vendor's own terms may separately
+    prohibit health-adjacent data.
+18. **Incidental personal data in the frame.** A family meal photograph can contain faces,
+    bystanders who have consented to nothing, a home interior, and EXIF GPS. We plan to strip EXIF
+    at capture. Is that sufficient, or does processing an image that may contain third parties need
+    its own basis — and does it change if the photo is never stored?
+19. **Is `meal_photo_storage` consent separable in practice from using the app?** Consent must be
+    freely given. If the carb estimate requires the photo, declining storage is fine (we discard
+    after inference) but declining *processing* means declining the feature. Whether that is a free
+    choice, or whether the feature must remain fully optional with manual entry as an equal path, is
+    a legal question. (Our design keeps manual entry as the primary path for this reason.)
+20. **Training data.** `carb_model_training` consent exists, but using a user's confirmed meals and
+    photographs to improve a model is a *different purpose* from delivering their dose. What basis
+    is needed, can it be withdrawn retroactively once a model has been trained, and what does
+    withdrawal mean for a model whose weights already encode the data? This question has no clean
+    technical answer and should be settled before any photo is retained.
+21. **Dataset licensing as a compliance question, not just a procurement one.** Nutrition5k's licence
+    is stated only as "Creative Commons V4.0" without naming the variant (see cv-plan.md §3), and
+    the Moroccan composition tables are paywalled with unknown commercial terms. Using data outside
+    its licence in a product is its own exposure, separate from data protection.
