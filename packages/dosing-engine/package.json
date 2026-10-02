@@ -11,7 +11,8 @@
   "scripts": {
     "test": "vitest run",
     "coverage": "vitest run --coverage",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "differential": "python differential/reference.py --out differential/cases.json && vitest run --config vitest.differential.config.ts"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^5.0.3",

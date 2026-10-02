@@ -15,7 +15,7 @@ import {
 } from '../src/db/repo';
 import { newId } from '../src/ids';
 import type { SqlDriver } from '../src/db/driver';
-import { T0, freshDb, renderApp, seedParameters } from './helpers';
+import { T0, freshDb, nowStamp, renderApp, seedParameters, stampAt } from './helpers';
 
 let db: SqlDriver;
 let close: () => void;
@@ -79,7 +79,7 @@ const log = (units: number, minutesAgo: number, doseCalculationId: string | null
       doseCalculationId,
       units,
       insulinType: 'rapid_aspart',
-      injectedAt: T0 - minutesAgo * 60_000,
+      injected: stampAt(minutesAgo),
     },
     T0,
   );
@@ -89,7 +89,7 @@ describe('the engine sees the dose that was actually taken', () => {
     // The suggestion was 4 U; the user dialled 10. Only the 10 is a fact about their body.
     const calculationId = await aCalculation();
     await log(10, 30, calculationId);
-    const events = await activeInsulinEvents(db, T0, 240);
+    const events = await activeInsulinEvents(db, nowStamp(), 240);
     expect(events).toEqual([{ units: 10, startedAt: T0 - 30 * 60_000 }]);
   });
 
@@ -98,9 +98,9 @@ describe('the engine sees the dose that was actually taken', () => {
     const original = await latestInjection(db);
     expect(original?.units).toBe(10);
 
-    await correctInjection(db, original!, { units: 2, injectedAt: T0 - 30 * 60_000 }, T0);
+    await correctInjection(db, original!, { units: 2, injected: stampAt(30) }, T0);
 
-    const events = await activeInsulinEvents(db, T0, 240);
+    const events = await activeInsulinEvents(db, nowStamp(), 240);
     expect(events.map((e) => e.units)).toEqual([2]);
     // history is intact: both rows are still there
     expect(await countRows(db, 'injections')).toBe(2);
@@ -114,12 +114,12 @@ describe('the engine sees the dose that was actually taken', () => {
   it('a chain of corrections yields only the newest value', async () => {
     await log(10, 30);
     const first = await latestInjection(db);
-    await correctInjection(db, first!, { units: 5, injectedAt: T0 - 30 * 60_000 }, T0);
+    await correctInjection(db, first!, { units: 5, injected: stampAt(30) }, T0);
     const second = await latestInjection(db);
     expect(second?.units).toBe(5);
-    await correctInjection(db, second!, { units: 2, injectedAt: T0 - 30 * 60_000 }, T0);
+    await correctInjection(db, second!, { units: 2, injected: stampAt(30) }, T0);
 
-    const events = await activeInsulinEvents(db, T0, 240);
+    const events = await activeInsulinEvents(db, nowStamp(), 240);
     expect(events.map((e) => e.units)).toEqual([2]);
     expect(await countRows(db, 'injections')).toBe(3);
   });
@@ -128,16 +128,16 @@ describe('the engine sees the dose that was actually taken', () => {
     // logged as 30 minutes ago, actually taken 6 hours ago - outside a 4 h duration
     await log(6, 30);
     const original = await latestInjection(db);
-    await correctInjection(db, original!, { units: 6, injectedAt: T0 - 360 * 60_000 }, T0);
+    await correctInjection(db, original!, { units: 6, injected: stampAt(360) }, T0);
 
-    expect(await activeInsulinEvents(db, T0, 240)).toEqual([]);
+    expect(await activeInsulinEvents(db, nowStamp(), 240)).toEqual([]);
   });
 
   it('a correction carries the original link to its calculation', async () => {
     const calculationId = await aCalculation();
     await log(10, 30, calculationId);
     const original = await latestInjection(db);
-    await correctInjection(db, original!, { units: 2, injectedAt: T0 }, T0);
+    await correctInjection(db, original!, { units: 2, injected: stampAt(0) }, T0);
     const current = await latestInjection(db);
     // the chain from suggestion to what was actually taken survives the correction
     expect(current?.doseCalculationId).toBe(calculationId);
@@ -145,14 +145,14 @@ describe('the engine sees the dose that was actually taken', () => {
 
   it('an injection logged retrospectively counts with its backdated time', async () => {
     await log(4, 90);
-    const events = await activeInsulinEvents(db, T0, 240);
+    const events = await activeInsulinEvents(db, nowStamp(), 240);
     expect(events).toEqual([{ units: 4, startedAt: T0 - 90 * 60_000 }]);
   });
 
   it('latestInjection ignores superseded rows', async () => {
     await log(10, 30);
     const original = await latestInjection(db);
-    await correctInjection(db, original!, { units: 2, injectedAt: T0 - 30 * 60_000 }, T0);
+    await correctInjection(db, original!, { units: 2, injected: stampAt(30) }, T0);
     expect((await latestInjection(db))?.units).toBe(2);
   });
 
@@ -167,7 +167,7 @@ describe('the glucose screen shows the last injection', () => {
     await renderApp(db);
     await waitFor(() => expect(screen.getByTestId('continue-to-glucose')).toBeOnTheScreen());
     await fireEvent.press(screen.getByTestId('continue-to-glucose'));
-    expect(screen.getByTestId('last-injection-none')).toBeOnTheScreen();
+    expect(screen.getByTestId('injection-log-empty')).toBeOnTheScreen();
     // nothing to correct, so no correction affordance
     expect(screen.queryByTestId('correct-last-injection')).toBeNull();
   });
@@ -207,7 +207,7 @@ describe('correcting an injection through the UI', () => {
     await fireEvent.press(screen.getByTestId('save-correction'));
 
     await waitFor(async () => expect(await countRows(db, 'injections')).toBe(2));
-    const events = await activeInsulinEvents(db, T0, 240);
+    const events = await activeInsulinEvents(db, nowStamp(), 240);
     expect(events.map((e) => e.units)).toEqual([2.5]);
   });
 
@@ -233,6 +233,81 @@ describe('correcting an injection through the UI', () => {
     await fireEvent.press(screen.getByTestId('cancel-correction'));
     await waitFor(() => expect(screen.getByTestId('glucose-input')).toBeOnTheScreen());
     expect(await countRows(db, 'injections')).toBe(1);
+  });
+});
+
+describe('any injection in the window can be corrected, not just the latest', () => {
+  /** Three doses on board: 2 U at 30 min, 5 U at 90 min, 9 U at 150 min. */
+  const threeOnBoard = async () => {
+    await seedParameters(db);
+    await log(2, 30);
+    await log(5, 90);
+    await log(9, 150);
+    await renderApp(db);
+    await waitFor(() => expect(screen.getByTestId('continue-to-glucose')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('continue-to-glucose'));
+    await waitFor(() => expect(screen.getByTestId('injection-log')).toBeOnTheScreen());
+  };
+
+  it('lists every injection still inside the insulin-action window', async () => {
+    await threeOnBoard();
+    expect(screen.getByTestId('last-injection-summary')).toHaveTextContent('2.0 U', {
+      exact: false,
+    });
+    expect(screen.getByTestId('injection-summary-1')).toHaveTextContent('5.0 U', { exact: false });
+    expect(screen.getByTestId('injection-summary-2')).toHaveTextContent('9.0 U', { exact: false });
+    expect(screen.getByTestId('correct-injection-1')).toBeOnTheScreen();
+    expect(screen.getByTestId('correct-injection-2')).toBeOnTheScreen();
+  });
+
+  it('correcting the MIDDLE one changes the IOB and leaves the others alone', async () => {
+    await threeOnBoard();
+    const before = await activeInsulinEvents(db, nowStamp(), 240);
+    expect(before.map((e) => e.units)).toEqual([2, 5, 9]);
+
+    await fireEvent.press(screen.getByTestId('correct-injection-1'));
+    await waitFor(() => expect(screen.getByTestId('correct-injection-screen')).toBeOnTheScreen());
+    expect(screen.getByTestId('correction-explainer')).toHaveTextContent('5.0 U', {
+      exact: false,
+    });
+    await fireEvent.changeText(screen.getByTestId('correction-units-input'), '1');
+    await fireEvent.press(screen.getByTestId('correction-age-120'));
+    await fireEvent.press(screen.getByTestId('save-correction'));
+    await waitFor(() => expect(screen.getByTestId('glucose-input')).toBeOnTheScreen());
+
+    const after = await activeInsulinEvents(db, nowStamp(), 240);
+    expect(after.map((e) => e.units).sort((a, b) => a - b)).toEqual([1, 2, 9]);
+    // all four rows survive: three originals plus the correction
+    expect(await countRows(db, 'injections')).toBe(4);
+  });
+
+  it('correcting the OLDEST one also changes the IOB', async () => {
+    await threeOnBoard();
+    await fireEvent.press(screen.getByTestId('correct-injection-2'));
+    await waitFor(() => expect(screen.getByTestId('correction-explainer')).toBeOnTheScreen());
+    expect(screen.getByTestId('correction-explainer')).toHaveTextContent('9.0 U', {
+      exact: false,
+    });
+    await fireEvent.changeText(screen.getByTestId('correction-units-input'), '3');
+    await fireEvent.press(screen.getByTestId('correction-age-180'));
+    await fireEvent.press(screen.getByTestId('save-correction'));
+    await waitFor(() => expect(screen.getByTestId('glucose-input')).toBeOnTheScreen());
+
+    const after = await activeInsulinEvents(db, nowStamp(), 240);
+    expect(after.map((e) => e.units).sort((a, b) => a - b)).toEqual([2, 3, 5]);
+  });
+
+  it('an injection outside the window is not offered for correction', async () => {
+    await seedParameters(db);
+    await log(4, 30);
+    await log(8, 400); // well past a 240-minute duration
+    await renderApp(db);
+    await waitFor(() => expect(screen.getByTestId('continue-to-glucose')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('continue-to-glucose'));
+    expect(screen.getByTestId('last-injection-summary')).toHaveTextContent('4.0 U', {
+      exact: false,
+    });
+    expect(screen.queryByTestId('correct-injection-1')).toBeNull();
   });
 });
 

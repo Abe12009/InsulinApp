@@ -69,14 +69,34 @@ Every refusal is shown in plain language **with the fix**, mapped in `src/copy.t
 
 ## Time
 
-`src/clock.ts` captures `Date.now()` and `performance.now()` once, then derives every timestamp as
-`bootWall + (performance.now() − bootMonotonic)`. So `now` and `glucoseTimestamp` are differences
-of **one** clock — obligation 1 of the engine README's device-clock section.
+**Every instant is stamped with BOTH clocks, and elapsed time is the LARGER of the two.**
 
-Changing the system time moves `Date.now()` but not `performance.now()`, so the drift is
-detectable. Past a 2-minute threshold the app **refuses to calculate**, discards the reading and
-asks the user to test again (obligation 4). Skew that existed *before* launch cannot be detected
-by anything on the device, which is why the reading's age is always on screen.
+```
+elapsed = max(nowWall - stampWall, nowMonotonic - stampMonotonic)
+```
+
+Each clock fails differently — the wall clock jumps, the monotonic clock can be suspended while the
+device sleeps — and the larger value is always the safer one: a reading can only look more stale and
+insulin less active, never the reverse.
+
+| Scenario | wall | monotonic | used | result |
+|---|---|---|---|---|
+| monotonic suspended in background | 30 min | ~0 | wall | refused as stale |
+| wall moved backwards | −2 h | 30 min | monotonic | refused as stale |
+| wall moved forwards | +5 h | 2 min | wall | refused, though it was fresh |
+
+The last row is a **false refusal** and it is deliberate. Both stored rows and the live flow carry
+the pair, so `glucose_entries` and `injections` have `*_monotonic_ms` and `boot_id` columns.
+
+`performance.now()` restarts at zero in a new process, so a stored monotonic value is only
+comparable within the session that wrote it — hence `boot_id`. **Across a restart only the wall
+clock is available**, so a wall clock moved backwards while the app was closed is undetectable.
+Skew that existed before launch is invisible to both. That is why the reading's age is always on
+screen.
+
+Separately, a wall/monotonic divergence over 2 minutes trips a skew detector that **refuses to
+calculate** and discards the reading (obligation 4). The two mechanisms are independent and both
+fire in a real clock jump.
 
 Age is collected as "how long ago?" rather than a time picker: it is the quantity the 15-minute
 staleness rule actually uses, and it asks the user nothing they have to compute.
@@ -117,11 +137,17 @@ box: prefilling anchors the user to the recommended number on the one screen who
 is to record what they actually did. When the entered dose differs, both numbers are shown side by
 side and the difference is flagged, not corrected.
 
-**Corrections are rows, not edits.** The glucose screen shows the last logged injection and offers
-*Correct it* and *Log an earlier injection*. A correction INSERTs a row pointing at the original
-via `correction_of_id`, carrying the original's insulin type and its link to the calculation; the
-original stays exactly as recorded, because it is what the user believed at the time. The local
-append-only trigger would refuse an UPDATE anyway.
+**Corrections are rows, not edits.** The glucose screen lists **every** injection still inside the
+insulin-action window — not just the latest — each with its own *Correct it*, plus *Log an earlier
+injection*. A correction INSERTs a row pointing at the original via `correction_of_id`, carrying the
+original's insulin type and its link to the calculation; the original stays exactly as recorded,
+because it is what the user believed at the time. The local append-only trigger would refuse an
+UPDATE anyway.
+
+**A reading is spent once a dose is injected on it.** Logging an injection clears the reading from
+the flow, so neither Back nor a new calculation can reuse it, and a fresh reading is required.
+Durably, consumption is **derived** from `injections ⋈ dose_calculations.glucose_entry_id` rather
+than stored in a second column that could disagree with it.
 
 **What the engine sees as insulin-on-board is the logged dose, not the suggested one** — corrected
 values included, superseded rows excluded, retrospective entries counted at their backdated time.
@@ -135,7 +161,7 @@ refused by the trigger anyway.
 ```bash
 npm run typecheck     # tsc --noEmit
 npm run lint          # eslint
-npm test              # jest + React Native Testing Library, 111 tests
+npm test              # jest + React Native Testing Library, 138 tests
 npm start             # expo (not exercised in CI; see below)
 ```
 
@@ -161,3 +187,8 @@ suite passing is not the same as having seen it run.
   than it sounds: it changes once per flow.
 - **`PRAGMA foreign_keys = ON` is on**, so a test that invents a `dose_calculation_id` fails with
   "FOREIGN KEY constraint failed" rather than quietly storing a dangling link.
+- **`clock.now()` is the WALL clock**, not a projection. The monotonic reading travels separately in
+  a `Stamp`; use `elapsedMsSince` rather than subtracting timestamps by hand.
+- **New columns are applied by probing `PRAGMA table_info`**, not a version ladder: the original
+  schema never set `user_version`, so a pre-existing database is indistinguishable from a fresh one
+  by version alone. See `ADDED_COLUMNS` in `src/db/schema.ts`.

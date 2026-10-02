@@ -49,13 +49,17 @@ CREATE TABLE IF NOT EXISTS parameter_segments (
 );
 
 CREATE TABLE IF NOT EXISTS glucose_entries (
-    id               TEXT    PRIMARY KEY,
-    value_mgdl       REAL    NOT NULL CHECK (value_mgdl BETWEEN 10 AND 1000),
-    entered_value    REAL    NOT NULL,
-    entered_unit     TEXT    NOT NULL DEFAULT 'mg_dl' CHECK (entered_unit = 'mg_dl'),
-    measured_at      INTEGER NOT NULL,
-    recorded_at      INTEGER NOT NULL,
-    correction_of_id TEXT    REFERENCES glucose_entries (id)
+    id                    TEXT    PRIMARY KEY,
+    value_mgdl            REAL    NOT NULL CHECK (value_mgdl BETWEEN 10 AND 1000),
+    entered_value         REAL    NOT NULL,
+    entered_unit          TEXT    NOT NULL DEFAULT 'mg_dl' CHECK (entered_unit = 'mg_dl'),
+    measured_at           INTEGER NOT NULL,
+    -- The same instant on the monotonic clock, plus the session that observed it. Elapsed time is
+    -- the LARGER of the two clocks' differences; see src/clock.ts.
+    measured_monotonic_ms REAL,
+    boot_id               TEXT,
+    recorded_at           INTEGER NOT NULL,
+    correction_of_id      TEXT    REFERENCES glucose_entries (id)
 );
 
 CREATE TABLE IF NOT EXISTS meals (
@@ -96,13 +100,15 @@ CREATE TABLE IF NOT EXISTS dose_calculations (
 );
 
 CREATE TABLE IF NOT EXISTS injections (
-    id                  TEXT    PRIMARY KEY,
-    dose_calculation_id TEXT    REFERENCES dose_calculations (id),
-    units               REAL    NOT NULL CHECK (units > 0 AND units <= 100),
-    insulin_type        TEXT    NOT NULL,
-    injected_at         INTEGER NOT NULL,
-    recorded_at         INTEGER NOT NULL,
-    correction_of_id    TEXT    REFERENCES injections (id)
+    id                    TEXT    PRIMARY KEY,
+    dose_calculation_id   TEXT    REFERENCES dose_calculations (id),
+    units                 REAL    NOT NULL CHECK (units > 0 AND units <= 100),
+    insulin_type          TEXT    NOT NULL,
+    injected_at           INTEGER NOT NULL,
+    injected_monotonic_ms REAL,
+    boot_id               TEXT,
+    recorded_at           INTEGER NOT NULL,
+    correction_of_id      TEXT    REFERENCES injections (id)
 );
 
 CREATE INDEX IF NOT EXISTS ix_glucose_entries_measured_at
@@ -128,3 +134,17 @@ export const APPEND_ONLY_TRIGGERS_SQL = APPEND_ONLY_TABLES.flatMap((table) => [
   `CREATE TRIGGER IF NOT EXISTS trg_${table}_no_delete BEFORE DELETE ON ${table}
    BEGIN SELECT RAISE(ABORT, '${table} is append-only: insert a correcting row instead'); END;`,
 ]).join('\n');
+
+/**
+ * Columns added after the first release of this schema.
+ *
+ * Applied by probing `PRAGMA table_info` rather than by a version ladder: the original schema
+ * never set `PRAGMA user_version`, so a pre-existing database is indistinguishable from a fresh one
+ * by version alone. Probing is idempotent and handles both.
+ */
+export const ADDED_COLUMNS: readonly { table: string; column: string; type: string }[] = [
+  { table: 'glucose_entries', column: 'measured_monotonic_ms', type: 'REAL' },
+  { table: 'glucose_entries', column: 'boot_id', type: 'TEXT' },
+  { table: 'injections', column: 'injected_monotonic_ms', type: 'REAL' },
+  { table: 'injections', column: 'boot_id', type: 'TEXT' },
+];

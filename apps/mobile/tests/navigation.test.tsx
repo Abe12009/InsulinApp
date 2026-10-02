@@ -9,7 +9,7 @@ import { MAX_READING_AGE_MINUTES, readingIsStale } from '../src/clock';
 import { countRows } from '../src/db/repo';
 import type { SqlDriver } from '../src/db/driver';
 import { LARGE_MEAL_CARBS_G } from '../src/thresholds';
-import { T0, fixedClock, freshDb, renderApp, seedParameters } from './helpers';
+import { fixedClock, freshDb, nowStamp, renderApp, seedParameters, stampAt } from './helpers';
 
 let db: SqlDriver;
 let close: () => void;
@@ -223,7 +223,7 @@ describe('readingIsStale matches the engine boundary', () => {
     ['exactly 15:00 is fresh', MAX_READING_AGE_MINUTES * 60_000, false],
     ['15:01 is stale', 15 * 60_000 + 1_000, true],
   ])('%s', (_name, ageMs, expected) => {
-    expect(readingIsStale(T0 - ageMs, T0)).toBe(expected);
+    expect(readingIsStale(stampAt(ageMs / 60_000), nowStamp())).toBe(expected);
   });
 });
 

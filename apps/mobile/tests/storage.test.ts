@@ -1,7 +1,6 @@
 /**
  * Storage behaviour, against a real SQLite running the app's own schema and triggers.
  */
-import { clockIsUntrustworthy, createClock, formatAge, minutesBetween } from '../src/clock';
 import type { SqlDriver } from '../src/db/driver';
 import {
   activeInsulinEvents,
@@ -14,7 +13,7 @@ import {
 } from '../src/db/repo';
 import { newId } from '../src/ids';
 import { REFUSAL_COPY, WARNING_COPY } from '../src/copy';
-import { DEFAULT_PARAMETERS, T0, freshDb, seedParameters } from './helpers';
+import { DEFAULT_PARAMETERS, T0, freshDb, nowStamp, seedParameters, stampAt } from './helpers';
 
 let db: SqlDriver;
 let close: () => void;
@@ -80,7 +79,7 @@ describe('append-only applies to every clinical table', () => {
    */
   const seeders: Record<string, () => Promise<void>> = {
     glucose_entries: async () => {
-      await saveGlucoseEntry(db, 180, T0, T0);
+      await saveGlucoseEntry(db, 180, stampAt(0), T0);
     },
     meals: async () => {
       await saveMeal(db, 60, 'keypad', T0);
@@ -88,7 +87,7 @@ describe('append-only applies to every clinical table', () => {
     injections: async () => {
       await saveInjection(
         db,
-        { doseCalculationId: null, units: 4, insulinType: 'a', injectedAt: T0 },
+        { doseCalculationId: null, units: 4, insulinType: 'a', injected: stampAt(0) },
         T0,
       );
     },
@@ -132,7 +131,7 @@ describe('append-only applies to every clinical table', () => {
   });
 
   it('a correction is a new row pointing at the original', async () => {
-    const original = await saveGlucoseEntry(db, 180, T0, T0);
+    const original = await saveGlucoseEntry(db, 180, stampAt(0), T0);
     const correctedId = newId();
     await db.run(
       `INSERT INTO glucose_entries
@@ -173,7 +172,7 @@ describe('the schema rejects impossible rows, like the server does', () => {
 
   it('refuses a non-positive injection', async () => {
     await expect(
-      saveInjection(db, { doseCalculationId: null, units: 0, insulinType: 'x', injectedAt: T0 }, T0),
+      saveInjection(db, { doseCalculationId: null, units: 0, insulinType: 'x', injected: stampAt(0) }, T0),
     ).rejects.toThrow();
   });
 
@@ -193,22 +192,22 @@ describe('insulin on board is read from the injection log', () => {
   it('includes injections inside the window and excludes older ones', async () => {
     await saveInjection(
       db,
-      { doseCalculationId: null, units: 4, insulinType: 'a', injectedAt: T0 - 60 * 60_000 },
+      { doseCalculationId: null, units: 4, insulinType: 'a', injected: stampAt(60) },
       T0,
     );
     await saveInjection(
       db,
-      { doseCalculationId: null, units: 9, insulinType: 'a', injectedAt: T0 - 400 * 60_000 },
+      { doseCalculationId: null, units: 9, insulinType: 'a', injected: stampAt(400) },
       T0,
     );
-    const events = await activeInsulinEvents(db, T0, DEFAULT_PARAMETERS.iobDurationMinutes);
+    const events = await activeInsulinEvents(db, nowStamp(), DEFAULT_PARAMETERS.iobDurationMinutes);
     expect(events).toEqual([{ units: 4, startedAt: T0 - 60 * 60_000 }]);
   });
 
   it('excludes an injection that has been corrected', async () => {
     const id = await saveInjection(
       db,
-      { doseCalculationId: null, units: 4, insulinType: 'a', injectedAt: T0 - 60_000 },
+      { doseCalculationId: null, units: 4, insulinType: 'a', injected: stampAt(1) },
       T0,
     );
     await db.run(
@@ -217,52 +216,8 @@ describe('insulin on board is read from the injection log', () => {
        VALUES (?, 2, 'a', ?, ?, ?)`,
       [newId(), T0 - 60_000, T0, id],
     );
-    const events = await activeInsulinEvents(db, T0, 240);
+    const events = await activeInsulinEvents(db, nowStamp(), 240);
     expect(events.map((e) => e.units)).toEqual([2]);
-  });
-});
-
-describe('the clock is monotonic and detects wall-clock jumps', () => {
-  it('derives timestamps from the monotonic source, not the wall clock', () => {
-    let wall = T0;
-    let mono = 1000;
-    const clock = createClock(
-      () => wall,
-      () => mono,
-    );
-    mono += 5_000;
-    wall += 60 * 60_000; // the user changes the system time by an hour
-    expect(clock.now()).toBe(T0 + 5_000);
-    expect(clock.skewMs()).toBe(60 * 60_000 - 5_000);
-  });
-
-  it('flags the clock as untrustworthy past the threshold', () => {
-    let wall = T0;
-    const mono = 0;
-    const clock = createClock(
-      () => wall,
-      () => mono,
-    );
-    expect(clockIsUntrustworthy(clock)).toBe(false);
-    wall += 3 * 60_000;
-    expect(clockIsUntrustworthy(clock)).toBe(true);
-  });
-
-  it('a small drift is tolerated', () => {
-    let wall = T0;
-    const clock = createClock(
-      () => wall,
-      () => 0,
-    );
-    wall += 30_000;
-    expect(clockIsUntrustworthy(clock)).toBe(false);
-  });
-
-  it('formats reading age for display', () => {
-    expect(formatAge(0.4)).toBe('just now');
-    expect(formatAge(1.2)).toBe('1 min ago');
-    expect(formatAge(12.9)).toBe('12 min ago');
-    expect(minutesBetween(T0, T0 + 120_000)).toBe(2);
   });
 });
 

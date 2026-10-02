@@ -212,6 +212,160 @@ def test_on_an_exact_timestamp_tie_withdrawal_wins(conn: Connection) -> None:
     assert _consent_state(conn, user_id) == {"health_data_processing": False}
 
 
+# --------------------------------------------------------------------------------------
+# Ordering across two clocks (migration 0003)
+#
+# A device clock and the server clock can disagree, and an offline phone can upload two
+# decisions in the wrong order. A withdrawal wins if it is later on EITHER axis; a grant
+# counts only if ONE grant row is later on BOTH.
+# --------------------------------------------------------------------------------------
+
+
+def test_a_withdrawal_later_only_on_the_device_clock_still_wins(conn: Connection) -> None:
+    """The withdrawal was made after the grant, but reached the server first."""
+    user_id = insert_user(conn)
+    insert_consent(
+        conn, user_id, granted=True, decided_at=T0, received_at=T0.replace(hour=14)
+    )
+    insert_consent(
+        conn,
+        user_id,
+        granted=False,
+        decided_at=T0.replace(hour=13),
+        received_at=T0.replace(hour=13, minute=30),
+    )
+    assert _consent_state(conn, user_id) == {"health_data_processing": False}
+
+
+def test_a_withdrawal_later_only_on_the_server_clock_still_wins(conn: Connection) -> None:
+    """The mirror case: the phone's clock was behind, so the grant looks newer to the device."""
+    user_id = insert_user(conn)
+    insert_consent(
+        conn,
+        user_id,
+        granted=True,
+        decided_at=T0.replace(hour=13),
+        received_at=T0.replace(hour=13),
+    )
+    insert_consent(
+        conn, user_id, granted=False, decided_at=T0, received_at=T0.replace(hour=14)
+    )
+    assert _consent_state(conn, user_id) == {"health_data_processing": False}
+
+
+def test_a_grant_later_on_both_axes_wins(conn: Connection) -> None:
+    user_id = insert_user(conn)
+    insert_consent(conn, user_id, granted=False, decided_at=T0, received_at=T0)
+    insert_consent(
+        conn,
+        user_id,
+        granted=True,
+        decided_at=T0.replace(hour=13),
+        received_at=T0.replace(hour=13),
+    )
+    assert _consent_state(conn, user_id) == {"health_data_processing": True}
+
+
+def test_a_grant_later_on_only_one_axis_does_not_win(conn: Connection) -> None:
+    user_id = insert_user(conn)
+    insert_consent(
+        conn, user_id, granted=False, decided_at=T0, received_at=T0.replace(hour=15)
+    )
+    insert_consent(
+        conn, user_id, granted=True, decided_at=T0.replace(hour=13), received_at=T0
+    )
+    assert _consent_state(conn, user_id) == {"health_data_processing": False}
+
+
+def test_two_grants_cannot_combine_to_beat_one_withdrawal(conn: Connection) -> None:
+    """One grant is later on decided_at, another on received_at; neither beats the withdrawal on
+    both, so taking maxima across rows would wrongly resolve to granted."""
+    user_id = insert_user(conn)
+    insert_consent(
+        conn,
+        user_id,
+        granted=False,
+        decided_at=T0.replace(hour=13),
+        received_at=T0.replace(hour=13),
+    )
+    insert_consent(
+        conn, user_id, granted=True, decided_at=T0.replace(hour=14), received_at=T0
+    )
+    insert_consent(
+        conn, user_id, granted=True, decided_at=T0, received_at=T0.replace(hour=14)
+    )
+    assert _consent_state(conn, user_id) == {"health_data_processing": False}
+
+
+def test_an_offline_pair_synced_in_reverse_order_resolves_to_withdrawn(
+    conn: Connection,
+) -> None:
+    """Both decisions were made offline and uploaded in the opposite order."""
+    user_id = insert_user(conn)
+    # withdrawn at 13:00, granted at 12:00, but the grant was uploaded last
+    insert_consent(
+        conn,
+        user_id,
+        granted=False,
+        decided_at=T0.replace(hour=13),
+        received_at=T0.replace(hour=20),
+    )
+    insert_consent(
+        conn, user_id, granted=True, decided_at=T0, received_at=T0.replace(hour=20, minute=1)
+    )
+    assert _consent_state(conn, user_id) == {"health_data_processing": False}
+
+
+def test_a_regrant_after_a_withdrawal_still_works_when_both_clocks_agree(
+    conn: Connection,
+) -> None:
+    """The ordinary case must not be collateral damage: grant, withdraw, grant again."""
+    user_id = insert_user(conn)
+    insert_consent(conn, user_id, granted=True, decided_at=T0, received_at=T0)
+    insert_consent(
+        conn,
+        user_id,
+        granted=False,
+        decided_at=T0.replace(hour=13),
+        received_at=T0.replace(hour=13),
+    )
+    insert_consent(
+        conn,
+        user_id,
+        granted=True,
+        decided_at=T0.replace(hour=14),
+        received_at=T0.replace(hour=14),
+    )
+    assert _consent_state(conn, user_id) == {"health_data_processing": True}
+
+
+def test_a_corrected_withdrawal_no_longer_blocks_a_grant(conn: Connection) -> None:
+    """A mis-recorded withdrawal is superseded by its correction, so it stops counting."""
+    user_id = insert_user(conn)
+    insert_consent(conn, user_id, granted=True, decided_at=T0, received_at=T0)
+    wrong = insert_consent(
+        conn,
+        user_id,
+        granted=False,
+        decided_at=T0.replace(hour=13),
+        received_at=T0.replace(hour=13),
+    )
+    # the withdrawal should never have been recorded against this purpose
+    insert_consent(
+        conn,
+        user_id,
+        granted=False,
+        purpose="analytics",
+        decided_at=T0.replace(hour=13),
+        received_at=T0.replace(hour=13),
+        correction_of_id=wrong,
+    )
+    assert _consent_state(conn, user_id) == {
+        "health_data_processing": True,
+        "analytics": False,
+    }
+
+
 def test_a_mis_recorded_consent_is_excluded_by_its_correction(conn: Connection) -> None:
     """correction_of_id fixes a bad row; it is not the same thing as a withdrawal."""
     user_id = insert_user(conn)

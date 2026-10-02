@@ -199,8 +199,9 @@ fixed — a new row pointing at the original. See
 the newest row is not necessarily the current one. One view per correctable table —
 `current_glucose_readings`, `current_meals`, `current_injections`, `current_dose_calculations`,
 `current_weight_measurements`, `current_consents` — hides anything another row corrects.
-`current_consents` also reduces to the latest decision per `(user_id, purpose)`, failing closed
-on a tie. There is deliberately **no** `current_parameter_sets`: "current" there depends on when
+`current_consents` also reduces to one decision per `(user_id, purpose)`: a **withdrawal wins if
+it is later on either** `decided_at` or `received_at`, and a **grant counts only if one grant row is
+later on both** (migration 0003). Equal timestamps resolve to withdrawn. There is deliberately **no** `current_parameter_sets`: "current" there depends on when
 you ask, not on the rows. See [ADR 0005](adr/0005-consent-views-and-erasure-roles.md).
 
 **Erasure is role-gated.** Deleting a `users` row needs both

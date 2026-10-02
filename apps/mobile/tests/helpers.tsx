@@ -8,17 +8,21 @@ import type { RenderResult } from '@testing-library/react-native';
 import type { PenIncrement } from '@insuliscan/dosing-engine';
 
 import { AppFlow } from '../App';
-import type { Clock } from '../src/clock';
+import type { Clock, Stamp } from '../src/clock';
 import { openNodeDriver } from '../src/db/node';
 import type { SqlDriver } from '../src/db/driver';
 import { migrate, saveParameterSet } from '../src/db/repo';
 
 export const T0 = Date.UTC(2026, 9, 2, 12, 0, 0);
 
-/** A clock frozen at T0 unless the test advances it. */
+export const TEST_BOOT = 'test-boot';
+
+/** A well-behaved clock frozen at T0 unless the test advances it; both sources move together. */
 export const fixedClock = (startMs = T0): Clock & { advance: (ms: number) => void } => {
   let offset = 0;
   return {
+    bootId: TEST_BOOT,
+    stamp: () => ({ wallMs: startMs + offset, monotonicMs: offset, bootId: TEST_BOOT }),
     now: () => startMs + offset,
     skewMs: () => 0,
     advance: (ms: number) => {
@@ -29,8 +33,52 @@ export const fixedClock = (startMs = T0): Clock & { advance: (ms: number) => voi
 
 /** A clock whose wall time has jumped away from the monotonic projection. */
 export const skewedClock = (skewMs: number, startMs = T0): Clock => ({
-  now: () => startMs,
+  bootId: TEST_BOOT,
+  stamp: () => ({ wallMs: startMs + skewMs, monotonicMs: 0, bootId: TEST_BOOT }),
+  now: () => startMs + skewMs,
   skewMs: () => skewMs,
+});
+
+/**
+ * A clock whose two sources can be moved INDEPENDENTLY, for the scenarios where they disagree.
+ *
+ * `skewMs()` deliberately reports 0: the skew detector and the conservative-elapsed rule are two
+ * separate mechanisms, and these tests isolate the second. In the field both would fire.
+ */
+export const splitClock = (startMs = T0) => {
+  let wall = startMs;
+  let monotonic = 0;
+  const bootId = TEST_BOOT;
+  return {
+    bootId,
+    stamp: (): Stamp => ({ wallMs: wall, monotonicMs: monotonic, bootId }),
+    now: () => wall,
+    skewMs: () => 0,
+    advanceWall: (ms: number) => {
+      wall += ms;
+    },
+    advanceMonotonic: (ms: number) => {
+      monotonic += ms;
+    },
+    advanceBoth: (ms: number) => {
+      wall += ms;
+      monotonic += ms;
+    },
+  };
+};
+
+/** The current instant, as the well-behaved test clock sees it. */
+export const nowStamp = (startMs = T0): Stamp => ({
+  wallMs: startMs,
+  monotonicMs: 0,
+  bootId: TEST_BOOT,
+});
+
+/** An instant `minutesAgo` before T0, consistent on both clocks. */
+export const stampAt = (minutesAgo: number, startMs = T0): Stamp => ({
+  wallMs: startMs - minutesAgo * 60_000,
+  monotonicMs: -minutesAgo * 60_000,
+  bootId: TEST_BOOT,
 });
 
 export interface TestDb {

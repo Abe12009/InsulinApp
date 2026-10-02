@@ -13,11 +13,16 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: npm run typecheck
       # Coverage thresholds live in packages/dosing-engine/vitest.config.ts
       # (100% branches/functions/lines/statements). vitest exits non-zero below them,
       # which fails this job.
       - run: npm run coverage
+      # Differential check against the independent Python reference. Generates its own cases.
+      - run: npm run differential --workspace @insuliscan/dosing-engine
 
   mobile:
     runs-on: ubuntu-latest

@@ -11,6 +11,8 @@
  */
 import type { DoseResult } from '@insuliscan/dosing-engine';
 
+import type { StoredStamp } from '../clock';
+
 import { LARGE_MEAL_CARBS_G } from '../thresholds';
 
 export type Step =
@@ -34,7 +36,7 @@ export interface FlowState {
   /** null until entered. NEVER carried over from a previous pass. */
   glucoseMgdl: number | null;
   glucoseAgeMinutes: number | null;
-  glucoseMeasuredAt: number | null;
+  glucoseMeasured: StoredStamp | null;
   glucoseEntryId: string | null;
   carbsGrams: number | null;
   carbsEntryMethod: 'keypad' | 'slider';
@@ -44,13 +46,15 @@ export interface FlowState {
   doseCalculationId: string | null;
   hardConfirmationAcknowledged: boolean;
   injectionLogged: boolean;
+  /** Which logged injection the correction screen is editing. */
+  correctingInjectionId: string | null;
 }
 
 export const initialState: FlowState = {
   step: 'setup',
   glucoseMgdl: null,
   glucoseAgeMinutes: null,
-  glucoseMeasuredAt: null,
+  glucoseMeasured: null,
   glucoseEntryId: null,
   carbsGrams: null,
   carbsEntryMethod: 'keypad',
@@ -60,6 +64,7 @@ export const initialState: FlowState = {
   doseCalculationId: null,
   hardConfirmationAcknowledged: false,
   injectionLogged: false,
+  correctingInjectionId: null,
 };
 
 export type FlowAction =
@@ -68,11 +73,11 @@ export type FlowAction =
   | { type: 'GLUCOSE_TYPED'; valueMgdl: number }
   | { type: 'GLUCOSE_ECHO_REJECTED' }
   | { type: 'GLUCOSE_ECHO_CONFIRMED' }
-  | { type: 'GLUCOSE_AGE_CHOSEN'; ageMinutes: number; measuredAt: number; entryId: string }
+  | { type: 'GLUCOSE_AGE_CHOSEN'; ageMinutes: number; measured: StoredStamp; entryId: string }
   | { type: 'GLUCOSE_TOO_OLD' }
   | { type: 'CONFIRM_LARGE_MEAL' }
   | { type: 'GO_BACK_TO_CARBS' }
-  | { type: 'CORRECT_LAST_INJECTION' }
+  | { type: 'CORRECT_INJECTION'; injectionId: string }
   | { type: 'LOG_EARLIER_INJECTION' }
   | { type: 'INJECTION_LOG_UPDATED' }
   | { type: 'CARBS_TYPED'; grams: number; method: 'keypad' | 'slider' }
@@ -115,7 +120,7 @@ export const reduce = (state: FlowState, action: FlowAction): FlowState => {
         ...state,
         step: 'carbs',
         glucoseAgeMinutes: action.ageMinutes,
-        glucoseMeasuredAt: action.measuredAt,
+        glucoseMeasured: action.measured,
         glucoseEntryId: action.entryId,
       };
 
@@ -164,7 +169,18 @@ export const reduce = (state: FlowState, action: FlowAction): FlowState => {
       return { ...state, step: 'injection' };
 
     case 'INJECTION_LOGGED':
-      return { ...state, step: 'done', injectionLogged: true };
+      // The reading is SPENT. A dose has been taken on the back of it, so it must not produce a
+      // second one - not via Back, not via a new calculation. Clearing it here rather than relying
+      // on the screen graph means no future route can resurrect it.
+      return {
+        ...state,
+        step: 'done',
+        injectionLogged: true,
+        glucoseMgdl: null,
+        glucoseMeasured: null,
+        glucoseAgeMinutes: null,
+        glucoseEntryId: null,
+      };
 
     case 'GO_BACK_TO_CARBS':
       // Back from a result must never leave the old verdict on screen, so the result is dropped
@@ -181,14 +197,14 @@ export const reduce = (state: FlowState, action: FlowAction): FlowState => {
         hardConfirmationAcknowledged: false,
       };
 
-    case 'CORRECT_LAST_INJECTION':
-      return { ...state, step: 'correctInjection' };
+    case 'CORRECT_INJECTION':
+      return { ...state, step: 'correctInjection', correctingInjectionId: action.injectionId };
 
     case 'LOG_EARLIER_INJECTION':
       return { ...state, step: 'logEarlierInjection' };
 
     case 'INJECTION_LOG_UPDATED':
-      return { ...state, step: 'glucose' };
+      return { ...state, step: 'glucose', correctingInjectionId: null };
 
     case 'RESET_READING':
       // After a lockout or a stale reading: glucose AND carbs go, so nothing is prefilled.

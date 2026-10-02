@@ -4,9 +4,11 @@
  */
 import type { Breakdown, DoseResult, InsulinEvent, PenIncrement } from '@insuliscan/dosing-engine';
 
+import { elapsedMsSince } from '../clock';
+import type { Stamp, StoredStamp } from '../clock';
 import { newId } from '../ids';
 import type { SqlDriver } from './driver';
-import { APPEND_ONLY_TRIGGERS_SQL, SCHEMA_SQL } from './schema';
+import { ADDED_COLUMNS, APPEND_ONLY_TRIGGERS_SQL, SCHEMA_SQL } from './schema';
 
 export interface ParameterSet {
   id: string;
@@ -23,11 +25,20 @@ export interface ParameterSet {
 export interface GlucoseEntry {
   id: string;
   valueMgdl: number;
-  measuredAt: number;
+  /** The measurement instant on BOTH clocks, so its age can be bounded conservatively later. */
+  measured: StoredStamp;
 }
 
 export const migrate = async (db: SqlDriver): Promise<void> => {
   await db.exec(SCHEMA_SQL);
+  // Columns added after the first release. Probing table_info is idempotent and works whether the
+  // database is brand new (CREATE TABLE already included them) or predates them.
+  for (const { table, column, type } of ADDED_COLUMNS) {
+    const columns = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
+    if (!columns.some((existing) => existing.name === column)) {
+      await db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+  }
   await db.exec(APPEND_ONLY_TRIGGERS_SQL);
 };
 
@@ -117,17 +128,18 @@ export const getCurrentParameterSet = async (db: SqlDriver): Promise<ParameterSe
 export const saveGlucoseEntry = async (
   db: SqlDriver,
   valueMgdl: number,
-  measuredAt: number,
-  now: number,
+  measured: Stamp,
+  recordedAt: number,
 ): Promise<GlucoseEntry> => {
   const id = newId();
   await db.run(
     `INSERT INTO glucose_entries
-       (id, value_mgdl, entered_value, entered_unit, measured_at, recorded_at)
-     VALUES (?, ?, ?, 'mg_dl', ?, ?)`,
-    [id, valueMgdl, valueMgdl, measuredAt, now],
+       (id, value_mgdl, entered_value, entered_unit, measured_at, measured_monotonic_ms,
+        boot_id, recorded_at)
+     VALUES (?, ?, ?, 'mg_dl', ?, ?, ?, ?)`,
+    [id, valueMgdl, valueMgdl, measured.wallMs, measured.monotonicMs, measured.bootId, recordedAt],
   );
-  return { id, valueMgdl, measuredAt };
+  return { id, valueMgdl, measured };
 };
 
 export const saveMeal = async (
@@ -204,46 +216,91 @@ export const saveDoseCalculation = async (
  */
 export const saveInjection = async (
   db: SqlDriver,
-  args: { doseCalculationId: string | null; units: number; insulinType: string; injectedAt: number },
-  now: number,
+  args: {
+    doseCalculationId: string | null;
+    units: number;
+    insulinType: string;
+    injected: Stamp;
+  },
+  recordedAt: number,
 ): Promise<string> => {
   const id = newId();
   await db.run(
     `INSERT INTO injections
-       (id, dose_calculation_id, units, insulin_type, injected_at, recorded_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [id, args.doseCalculationId, args.units, args.insulinType, args.injectedAt, now],
+       (id, dose_calculation_id, units, insulin_type, injected_at, injected_monotonic_ms,
+        boot_id, recorded_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      args.doseCalculationId,
+      args.units,
+      args.insulinType,
+      args.injected.wallMs,
+      args.injected.monotonicMs,
+      args.injected.bootId,
+      recordedAt,
+    ],
   );
   return id;
 };
 
 /**
- * Injections still inside the insulin-action window, as the engine's `activeInsulinEvents`.
- * Corrected rows are excluded, matching the server's `current_injections` view.
+ * Injections still acting, as the engine's `activeInsulinEvents`. Corrected rows are excluded,
+ * matching the server's `current_injections` view.
+ *
+ * Each event's `startedAt` is rebased onto the CONSERVATIVE age - `now - max(wall, monotonic)` -
+ * so the engine's own arithmetic sees whichever clock reports more elapsed time, and therefore the
+ * least insulin still active.
+ *
+ * Elapsed is clamped at >= 0 so a row stamped in the future (a wall clock moved backwards between
+ * sessions) becomes "just injected" - the most IOB, the smallest dose - rather than refusing the
+ * whole calculation with INSULIN_EVENT_INVALID and leaving the user with nothing.
  */
 export const activeInsulinEvents = async (
   db: SqlDriver,
-  now: number,
+  now: Stamp,
   iobDurationMinutes: number,
 ): Promise<InsulinEvent[]> => {
-  const since = now - iobDurationMinutes * 60_000;
-  const rows = await db.all<{ units: number; injected_at: number }>(
-    `SELECT units, injected_at FROM injections i
-      WHERE injected_at > ? AND injected_at <= ?
-        AND NOT EXISTS (SELECT 1 FROM injections c WHERE c.correction_of_id = i.id)
-      ORDER BY injected_at DESC`,
-    [since, now],
-  );
-  return rows.map((row) => ({ units: row.units, startedAt: row.injected_at }));
+  const injections = await currentInjectionsInWindow(db, now, iobDurationMinutes);
+  return injections.map((injection) => ({
+    units: injection.units,
+    startedAt: now.wallMs - Math.max(0, elapsedMsSince(injection.injected, now)),
+  }));
 };
 
 export interface LoggedInjection {
   id: string;
   units: number;
   insulinType: string;
-  injectedAt: number;
+  /** The injection instant on BOTH clocks. */
+  injected: StoredStamp;
   doseCalculationId: string | null;
 }
+
+interface InjectionRow {
+  id: string;
+  units: number;
+  insulin_type: string;
+  injected_at: number;
+  injected_monotonic_ms: number | null;
+  boot_id: string | null;
+  dose_calculation_id: string | null;
+}
+
+const toLoggedInjection = (row: InjectionRow): LoggedInjection => ({
+  id: row.id,
+  units: row.units,
+  insulinType: row.insulin_type,
+  injected: {
+    wallMs: row.injected_at,
+    monotonicMs: row.injected_monotonic_ms,
+    bootId: row.boot_id,
+  },
+  doseCalculationId: row.dose_calculation_id,
+});
+
+const CURRENT_INJECTION_COLUMNS =
+  'id, units, insulin_type, injected_at, injected_monotonic_ms, boot_id, dose_calculation_id';
 
 /**
  * The most recent injection that nothing corrects - what the user should see as "last injection",
@@ -251,27 +308,69 @@ export interface LoggedInjection {
  * as the server's `current_injections` view.
  */
 export const latestInjection = async (db: SqlDriver): Promise<LoggedInjection | null> => {
-  const rows = await db.all<{
-    id: string;
-    units: number;
-    insulin_type: string;
-    injected_at: number;
-    dose_calculation_id: string | null;
-  }>(
-    `SELECT id, units, insulin_type, injected_at, dose_calculation_id FROM injections i
+  const rows = await db.all<InjectionRow>(
+    `SELECT ${CURRENT_INJECTION_COLUMNS} FROM injections i
       WHERE NOT EXISTS (SELECT 1 FROM injections c WHERE c.correction_of_id = i.id)
       ORDER BY injected_at DESC, recorded_at DESC
       LIMIT 1`,
   );
   const row = rows[0];
-  if (!row) return null;
-  return {
-    id: row.id,
-    units: row.units,
-    insulinType: row.insulin_type,
-    injectedAt: row.injected_at,
-    doseCalculationId: row.dose_calculation_id,
-  };
+  return row ? toLoggedInjection(row) : null;
+};
+
+/**
+ * Every current injection whose CONSERVATIVE age is still inside the insulin-action window - the
+ * set a user may correct, and the set the engine is told about.
+ *
+ * The SQL pre-filter is deliberately generous (a day) because the wall-clock timestamp may be the
+ * wrong one; the real cut is made in TypeScript using the larger of the two clocks.
+ */
+export const currentInjectionsInWindow = async (
+  db: SqlDriver,
+  now: Stamp,
+  iobDurationMinutes: number,
+): Promise<LoggedInjection[]> => {
+  const rows = await db.all<InjectionRow>(
+    `SELECT ${CURRENT_INJECTION_COLUMNS} FROM injections i
+      WHERE injected_at > ?
+        AND NOT EXISTS (SELECT 1 FROM injections c WHERE c.correction_of_id = i.id)
+      ORDER BY injected_at DESC, recorded_at DESC`,
+    [now.wallMs - 24 * 60 * 60_000],
+  );
+  const windowMs = iobDurationMinutes * 60_000;
+  return rows
+    .map(toLoggedInjection)
+    .filter((injection) => elapsedMsSince(injection.injected, now) < windowMs);
+};
+
+export const findInjection = async (
+  db: SqlDriver,
+  id: string,
+): Promise<LoggedInjection | null> => {
+  const rows = await db.all<InjectionRow>(
+    `SELECT ${CURRENT_INJECTION_COLUMNS} FROM injections WHERE id = ?`,
+    [id],
+  );
+  const row = rows[0];
+  return row ? toLoggedInjection(row) : null;
+};
+
+/**
+ * Readings that have already produced a logged injection, and so must not be dosed on again.
+ *
+ * DERIVED, not stored: `injections -> dose_calculations.glucose_entry_id` already records which
+ * reading a logged dose came from. A separate `consumed_at` column would duplicate that fact and
+ * give the two a chance to disagree. ("Log an earlier injection" has no calculation, so it consumes
+ * nothing.)
+ */
+export const consumedReadingIds = async (db: SqlDriver): Promise<string[]> => {
+  const rows = await db.all<{ glucose_entry_id: string }>(
+    `SELECT DISTINCT d.glucose_entry_id
+       FROM injections i
+       JOIN dose_calculations d ON d.id = i.dose_calculation_id
+      WHERE d.glucose_entry_id IS NOT NULL`,
+  );
+  return rows.map((row) => row.glucose_entry_id);
 };
 
 /**
@@ -285,21 +384,24 @@ export const latestInjection = async (db: SqlDriver): Promise<LoggedInjection | 
 export const correctInjection = async (
   db: SqlDriver,
   original: LoggedInjection,
-  corrected: { units: number; injectedAt: number },
-  now: number,
+  corrected: { units: number; injected: Stamp },
+  recordedAt: number,
 ): Promise<string> => {
   const id = newId();
   await db.run(
     `INSERT INTO injections
-       (id, dose_calculation_id, units, insulin_type, injected_at, recorded_at, correction_of_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       (id, dose_calculation_id, units, insulin_type, injected_at, injected_monotonic_ms,
+        boot_id, recorded_at, correction_of_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       original.doseCalculationId,
       corrected.units,
       original.insulinType,
-      corrected.injectedAt,
-      now,
+      corrected.injected.wallMs,
+      corrected.injected.monotonicMs,
+      corrected.injected.bootId,
+      recordedAt,
       original.id,
     ],
   );

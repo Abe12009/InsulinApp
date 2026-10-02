@@ -239,9 +239,19 @@ Nothing below is answerable by this repository. **Items 6, 7 and 13 are for a Mo
     documentation. Currently documented only. It would be real enforcement, but would also
     block legitimate reads of tables that have no view (`users`, `profiles`,
     `parameter_sets`), so it needs an application layer to validate against first.
-15. How `current_consents` should order competing decisions. It orders by the **device** clock
-    (`decided_at`) first, because a phone offline for a day can upload a grant and a withdrawal
-    in either order and `received_at` would then give the wrong answer — but the device clock is
-    one the system knows it cannot verify (dosing-engine SR-16). On an exact tie the view fails
-    closed (withdrawal wins). A deliberately skewed clock could still make a stale grant look
-    like the latest decision.
+15. **RESOLVED in migration 0003, with a residual question.** `current_consents` no longer
+    prefers either clock. A **withdrawal wins if it is later on either** `decided_at` or
+    `received_at`; a **grant counts only if a single grant row is later on both**. Equal
+    timestamps resolve to withdrawn. This removes the hole where a phone with a fast clock could
+    override a withdrawal the server had already received, and where an offline pair synced in
+    reverse order resolved the wrong way.
+
+    The migration also changes `consents.received_at` to default to `clock_timestamp()` instead of
+    `now()`: `now()` is transaction time, so a withdrawal and a re-grant arriving in one sync batch
+    shared an identical `received_at` and the re-grant could never satisfy "later on both".
+
+    **Residual, for a lawyer rather than an engineer:** the rule is deliberately biased toward
+    withdrawal, so a legitimate re-grant can be *delayed* by a skewed clock - the user has
+    consented and the system says they have not. For analytics that is the safe error; for
+    `health_data_processing`, where withdrawal may stop the app working, it is less obviously so.
+    Whether "fail closed" is the right default for every purpose is part of open question 6.

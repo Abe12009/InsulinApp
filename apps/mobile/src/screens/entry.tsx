@@ -12,7 +12,8 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { BigEcho, Button, NumericField, Notice, Screen, colors } from '../components';
 import type { LoggedInjection, ParameterSet } from '../db/repo';
-import { formatAge, minutesBetween } from '../clock';
+import { elapsedMsSince, formatAge } from '../clock';
+import type { Stamp } from '../clock';
 import { LARGE_MEAL_CARBS_G } from '../thresholds';
 
 const parseNumber = (text: string): number | null => {
@@ -122,15 +123,16 @@ export const SetupScreen = ({ current, onSave, onContinue }: SetupScreenProps) =
 
 export const GlucoseScreen = ({
   onSubmit,
-  lastInjection,
+  injections,
   now,
   onCorrectInjection,
   onLogEarlierInjection,
 }: {
   onSubmit: (valueMgdl: number) => void;
-  lastInjection: LoggedInjection | null;
-  now: number;
-  onCorrectInjection: () => void;
+  /** Every current injection still inside the insulin-action window - all are correctable. */
+  injections: readonly LoggedInjection[];
+  now: Stamp;
+  onCorrectInjection: (injectionId: string) => void;
   onLogEarlierInjection: () => void;
 }) => {
   // Deliberately starts empty on every pass - never seeded from the last reading.
@@ -138,33 +140,39 @@ export const GlucoseScreen = ({
   const parsed = parseNumber(text);
   return (
     <Screen title="Your glucose reading">
-      <View style={styles.lastInjection} testID="last-injection">
-        {lastInjection === null ? (
-          <Text style={styles.lastInjectionText} testID="last-injection-none">
-            No injection logged yet.
+      <View style={styles.lastInjection} testID="injection-log">
+        {injections.length === 0 ? (
+          <Text style={styles.lastInjectionText} testID="injection-log-empty">
+            No insulin still working.
           </Text>
         ) : (
-          <Text style={styles.lastInjectionText} testID="last-injection-summary">
-            Last injection: {lastInjection.units.toFixed(1)} U,{' '}
-            {formatAge(minutesBetween(lastInjection.injectedAt, now))}
-          </Text>
+          <>
+            <Text style={styles.lastInjectionHeading}>Insulin still working</Text>
+            {injections.map((injection, index) => (
+              <View style={styles.injectionRow} key={injection.id}>
+                <Text
+                  style={styles.lastInjectionText}
+                  testID={index === 0 ? 'last-injection-summary' : `injection-summary-${index}`}
+                >
+                  {injection.units.toFixed(1)} U,{' '}
+                  {formatAge(elapsedMsSince(injection.injected, now) / 60_000)}
+                </Text>
+                <Button
+                  label="Correct it"
+                  tone="quiet"
+                  testID={index === 0 ? 'correct-last-injection' : `correct-injection-${index}`}
+                  onPress={() => onCorrectInjection(injection.id)}
+                />
+              </View>
+            ))}
+          </>
         )}
-        <View style={styles.lastInjectionActions}>
-          {lastInjection !== null && (
-            <Button
-              label="Correct it"
-              tone="quiet"
-              testID="correct-last-injection"
-              onPress={onCorrectInjection}
-            />
-          )}
-          <Button
-            label="Log an earlier injection"
-            tone="quiet"
-            testID="log-earlier-injection"
-            onPress={onLogEarlierInjection}
-          />
-        </View>
+        <Button
+          label="Log an earlier injection"
+          tone="quiet"
+          testID="log-earlier-injection"
+          onPress={onLogEarlierInjection}
+        />
       </View>
       <Text style={styles.hint}>
         This app works in mg/dL only. Enter exactly what the meter shows.
@@ -375,6 +383,8 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
   },
   lastInjectionText: { color: colors.ink, fontWeight: '600' },
+  lastInjectionHeading: { color: colors.muted, marginBottom: 4 },
+  injectionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   lastInjectionActions: { flexDirection: 'row', flexWrap: 'wrap' },
   hint: { paddingHorizontal: 16, color: colors.muted, lineHeight: 20, paddingBottom: 8 },
   version: { paddingHorizontal: 16, color: colors.muted, lineHeight: 20, paddingBottom: 8 },

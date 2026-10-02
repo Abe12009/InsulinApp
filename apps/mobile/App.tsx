@@ -18,10 +18,10 @@ import { StatusBar } from 'expo-status-bar';
 import {
   clockIsUntrustworthy,
   clock as defaultClock,
-  minutesBetween,
+  elapsedMsSince,
   readingIsStale,
 } from './src/clock';
-import type { Clock } from './src/clock';
+import type { Clock, Stamp } from './src/clock';
 import { Notice, Screen } from './src/components';
 import { ENGINE_VERSION, requestDose } from './src/engine';
 import { LARGE_MEAL_CARBS_G } from './src/thresholds';
@@ -29,8 +29,9 @@ import { newId } from './src/ids';
 import type { SqlDriver } from './src/db/driver';
 import {
   correctInjection,
+  currentInjectionsInWindow,
+  findInjection,
   getCurrentParameterSet,
-  latestInjection,
   migrate,
   saveDoseCalculation,
   saveGlucoseEntry,
@@ -71,7 +72,7 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
   const [ready, setReady] = useState(false);
   const [clockWarning, setClockWarning] = useState(false);
   const [draftExpired, setDraftExpired] = useState(false);
-  const [lastInjection, setLastInjection] = useState<LoggedInjection | null>(null);
+  const [injections, setInjections] = useState<readonly LoggedInjection[]>([]);
   /** Guards against persisting the same calculation twice if the screen re-renders. */
   const persistedCalculation = useRef<string | null>(null);
 
@@ -81,16 +82,20 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
     void (async () => {
       await migrate(driver);
       const existing = await getCurrentParameterSet(driver);
-      const injection = await latestInjection(driver);
+      const logged = await currentInjectionsInWindow(
+        driver,
+        clock.stamp(),
+        existing?.iobDurationMinutes ?? 240,
+      );
       if (cancelled) return;
       setParameterSet(existing);
-      setLastInjection(injection);
+      setInjections(logged);
       setReady(true);
     })();
     return () => {
       cancelled = true;
     };
-  }, [driver]);
+  }, [driver, clock]);
 
   /**
    * Draft expiry. A flow left open while the phone is in a pocket must not come back usable: by
@@ -102,17 +107,18 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
    * The state update happens in the subscription callback rather than synchronously in the
    * effect, which is what `react-hooks/set-state-in-effect` is about.
    */
-  const measuredAt = state.glucoseMeasuredAt;
+  const measured = state.glucoseMeasured;
   useEffect(() => {
-    if (measuredAt === null) return;
+    if (measured === null) return;
     const subscription = AppState.addEventListener('change', (next) => {
       if (next !== 'active') return;
-      if (!readingIsStale(measuredAt, clock.now())) return;
+      // Both clocks are consulted; whichever says more time passed decides.
+      if (!readingIsStale(measured, clock.stamp())) return;
       setDraftExpired(true);
       dispatch({ type: 'RESET_READING' });
     });
     return () => subscription.remove();
-  }, [clock, measuredAt]);
+  }, [clock, measured]);
 
   if (!driver || !ready) {
     return (
@@ -134,19 +140,20 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
     if (
       parameterSet === null ||
       state.glucoseMgdl === null ||
-      state.glucoseMeasuredAt === null ||
+      state.glucoseMeasured === null ||
       state.carbsGrams === null
     ) {
       return;
     }
-    const now = clock.now();
+    const nowStamp = clock.stamp();
+    const now = nowStamp.wallMs;
     const { input, result } = await requestDose(driver, {
       parameterSet,
       glucoseMgdl: state.glucoseMgdl,
-      glucoseMeasuredAt: state.glucoseMeasuredAt,
+      glucoseMeasured: state.glucoseMeasured,
       carbsGrams: state.carbsGrams,
       carbsUserConfirmed: true,
-      now,
+      now: nowStamp,
     });
     const id = newId();
     // Stored because it was SHOWN - a refusal and a lockout are part of the record too.
@@ -178,8 +185,14 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
     await runCalculation(mealId);
   };
 
-  const refreshLastInjection = async () => {
-    setLastInjection(await latestInjection(driver));
+  const refreshInjections = async () => {
+    setInjections(
+      await currentInjectionsInWindow(
+        driver,
+        clock.stamp(),
+        parameterSet?.iobDurationMinutes ?? 240,
+      ),
+    );
   };
 
   const suggestedUnits =
@@ -190,9 +203,9 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
       : null;
 
   const ageMinutes =
-    state.glucoseMeasuredAt === null
+    state.glucoseMeasured === null
       ? null
-      : minutesBetween(state.glucoseMeasuredAt, clock.now());
+      : elapsedMsSince(state.glucoseMeasured, clock.stamp()) / 60_000;
 
   switch (state.step) {
     case 'setup':
@@ -227,9 +240,11 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
             />
           )}
           <GlucoseScreen
-            lastInjection={lastInjection}
-            now={clock.now()}
-            onCorrectInjection={() => dispatch({ type: 'CORRECT_LAST_INJECTION' })}
+            injections={injections}
+            now={clock.stamp()}
+            onCorrectInjection={(injectionId) =>
+              dispatch({ type: 'CORRECT_INJECTION', injectionId })
+            }
             onLogEarlierInjection={() => dispatch({ type: 'LOG_EARLIER_INJECTION' })}
             onSubmit={(valueMgdl) => {
               setClockWarning(false);
@@ -253,18 +268,24 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
       return (
         <GlucoseAgeScreen
           onChoose={async (minutes) => {
-            const now = clock.now();
-            const measuredAt = now - minutes * 60_000;
+            const nowStamp = clock.stamp();
+            // Shift BOTH clocks back by the declared age, so the elapsed time measured later is
+            // from the instant the user says they tested, on either clock.
+            const measured: Stamp = {
+              wallMs: nowStamp.wallMs - minutes * 60_000,
+              monotonicMs: nowStamp.monotonicMs - minutes * 60_000,
+              bootId: nowStamp.bootId,
+            };
             const entry = await saveGlucoseEntry(
               driver,
               state.glucoseMgdl ?? 0,
-              measuredAt,
-              now,
+              measured,
+              nowStamp.wallMs,
             );
             dispatch({
               type: 'GLUCOSE_AGE_CHOSEN',
               ageMinutes: minutes,
-              measuredAt,
+              measured,
               entryId: entry.id,
             });
           }}
@@ -318,29 +339,41 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
         />
       );
 
-    case 'correctInjection':
-      if (lastInjection === null) {
+    case 'correctInjection': {
+      const target = injections.find((i) => i.id === state.correctingInjectionId) ?? null;
+      if (target === null) {
         return <Screen title="Nothing to correct">{null}</Screen>;
       }
       return (
         <CorrectInjectionScreen
-          original={lastInjection}
+          original={target}
           penIncrement={parameterSet?.penIncrement ?? 0.5}
-          ageMinutes={minutesBetween(lastInjection.injectedAt, clock.now())}
+          ageMinutes={elapsedMsSince(target.injected, clock.stamp()) / 60_000}
           onCancel={() => dispatch({ type: 'INJECTION_LOG_UPDATED' })}
           onSave={async (units, minutesAgo) => {
-            const now = clock.now();
+            const nowStamp = clock.stamp();
+            // Re-read the row so the correction attaches to what is in storage, not to a stale
+            // copy held in component state.
+            const stored = (await findInjection(driver, target.id)) ?? target;
             await correctInjection(
               driver,
-              lastInjection,
-              { units, injectedAt: now - minutesAgo * 60_000 },
-              now,
+              stored,
+              {
+                units,
+                injected: {
+                  wallMs: nowStamp.wallMs - minutesAgo * 60_000,
+                  monotonicMs: nowStamp.monotonicMs - minutesAgo * 60_000,
+                  bootId: nowStamp.bootId,
+                },
+              },
+              nowStamp.wallMs,
             );
-            await refreshLastInjection();
+            await refreshInjections();
             dispatch({ type: 'INJECTION_LOG_UPDATED' });
           }}
         />
       );
+    }
 
     case 'logEarlierInjection':
       return (
@@ -348,7 +381,7 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
           penIncrement={parameterSet?.penIncrement ?? 0.5}
           onCancel={() => dispatch({ type: 'INJECTION_LOG_UPDATED' })}
           onSave={async (units, minutesAgo) => {
-            const now = clock.now();
+            const nowStamp = clock.stamp();
             await saveInjection(
               driver,
               {
@@ -356,11 +389,15 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
                 doseCalculationId: null,
                 units,
                 insulinType: parameterSet?.insulinType ?? 'rapid_aspart',
-                injectedAt: now - minutesAgo * 60_000,
+                injected: {
+                  wallMs: nowStamp.wallMs - minutesAgo * 60_000,
+                  monotonicMs: nowStamp.monotonicMs - minutesAgo * 60_000,
+                  bootId: nowStamp.bootId,
+                },
               },
-              now,
+              nowStamp.wallMs,
             );
-            await refreshLastInjection();
+            await refreshInjections();
             dispatch({ type: 'INJECTION_LOG_UPDATED' });
           }}
         />
@@ -408,18 +445,18 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
           penIncrement={parameterSet?.penIncrement ?? 0.5}
           onSkip={() => dispatch({ type: 'START_OVER' })}
           onLog={async (units) => {
-            const now = clock.now();
+            const nowStamp = clock.stamp();
             await saveInjection(
               driver,
               {
                 doseCalculationId: state.doseCalculationId,
                 units,
                 insulinType: parameterSet?.insulinType ?? 'rapid_aspart',
-                injectedAt: now,
+                injected: nowStamp,
               },
-              now,
+              nowStamp.wallMs,
             );
-            await refreshLastInjection();
+            await refreshInjections();
             dispatch({ type: 'INJECTION_LOGGED' });
           }}
         />

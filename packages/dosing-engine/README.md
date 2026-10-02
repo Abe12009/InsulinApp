@@ -169,6 +169,48 @@ the supplied `now` (shift both timestamps by a year and nothing changes), and a 
 skew flips the verdict in both directions. Tracked as **SR-16** in
 [`docs/traceability.md`](../../docs/traceability.md).
 
+### How the mobile layer currently meets those obligations
+
+`apps/mobile/src/clock.ts` stamps every instant with **both** clocks - `Date.now()` and
+`performance.now()` - and takes elapsed time to be the **larger** of the two differences:
+
+```
+elapsed = max(nowWall - stampWall, nowMonotonic - stampMonotonic)
+```
+
+Each clock fails in a different direction, and the larger value is always the safer one: it can
+only make a reading look more stale and insulin look less active.
+
+| Scenario | wall says | monotonic says | used | result |
+|---|---|---|---|---|
+| monotonic suspended while the device slept | 30 min | ~0 | wall | refused as stale |
+| wall clock moved backwards | −2 h | 30 min | monotonic | refused as stale |
+| wall clock moved forwards | +5 h | 2 min | wall | refused, though the reading was fresh |
+
+The third row is a **false refusal**, and it is deliberate: the app cannot distinguish a jumped
+clock from a genuinely old reading, so it refuses rather than dose.
+
+The engine itself is unchanged by any of this. The app hands it
+`glucoseTimestamp = now − elapsed`, and per IOB event `startedAt = now − elapsed`, so the
+engine's own arithmetic sees the conservative age. IOB elapsed is clamped at `>= 0` so a
+future-stamped injection becomes "just injected" - the most insulin on board, hence the smallest
+dose - rather than refusing the whole calculation with `INSULIN_EVENT_INVALID`. Glucose elapsed is
+**not** clamped, because a future-stamped reading should be refused.
+
+**Remaining limits, none of which this layer can fix:**
+
+1. `performance.now()` restarts at zero in a new process, so a stored monotonic stamp is only
+   comparable within the session that wrote it. Rows carry a `boot_id`; across a restart only the
+   wall clock is available, so **a wall clock moved backwards while the app was closed is
+   undetectable**.
+2. Skew that existed *before* the app launched is invisible to both clocks. The reading's age is
+   therefore always shown on screen for the user to sanity-check.
+3. Neither clock is authenticated. A deliberately manipulated device can still present a stale
+   reading as fresh; a trusted network time source would be needed to close that, and this
+   prototype makes no network calls.
+4. The two mechanisms are independent: a wall-clock jump larger than two minutes *also* trips a
+   separate skew detector that discards the reading outright. Both firing at once is expected.
+
 ---
 
 ## ASSUMPTIONS A CLINICIAN MUST REVIEW
@@ -222,8 +264,9 @@ Every one of these is a placeholder chosen by an engineer. None is clinically va
 12. **No duplicate-dose / stacking guard beyond IOB.** Calling the engine twice in two minutes
     returns the same number twice; nothing remembers that a dose was already delivered.
 13. **`now` is trusted** - see "Device clock" above. The engine cannot detect a wrong device
-    clock, so staleness is only as good as the caller's time source, and the dangerous
-    direction (a slow clock making an old reading look fresh) is undetectable here.
+    clock, so staleness is only as good as the caller's time source. The mobile layer narrows this
+    by taking elapsed time from two clocks and believing the larger, but a wall clock moved
+    backwards *between sessions* remains undetectable, and no clock on the device is authenticated.
 14. **No pen dead-zone handling.** A computed 0.25 U becomes 0 U with no explanation beyond
     the breakdown.
 15. **mg/dL only.** No mmol/L path, so no unit-confusion guard (a real and dangerous failure
@@ -233,6 +276,7 @@ Every one of these is a placeholder chosen by an engineer. None is clinically va
 
 ```bash
 npm test                      # 130 table-driven + property tests
+npm run differential          # 5,125 cases against an independent Python reference
 npm run coverage              # fails below 100% branches/functions/lines/statements
 ```
 

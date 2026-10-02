@@ -1,6 +1,6 @@
 # ADR 0005 - Legally neutral consents, `current_*` views, and a privileged erasure role
 
-- **Status:** accepted
+- **Status:** accepted, amended 2026-10-03
 - **Date:** 2026-10-02
 - **Extends:** [ADR 0004](0004-append-only-and-versioned-parameters.md)
 
@@ -119,3 +119,30 @@ that `insuliscan_erasure` needs an explicit `INSERT` grant on `audit_log`.
   `audit_log` rows. Append-only stops it rewriting history; it does not stop it adding to it.
 - Nothing yet prevents application code from reading base tables directly. Until open question
   14 is resolved, the views are a convention again — just a much more convenient one.
+
+## Amendment, 2026-10-03 (migration 0003)
+
+The ordering rule described above - `decided_at DESC, received_at DESC, granted ASC` - trusted the
+**device** clock first. That is the one clock the system already knows it cannot verify
+(dosing-engine SR-16), and it left a hole: a phone running fast could record a grant that outranked
+a withdrawal the server had already received, and an offline grant/withdrawal pair uploaded in
+reverse order resolved the wrong way.
+
+Replaced with an asymmetric rule that prefers neither clock:
+
+- a **withdrawal** wins if it is later on **either** axis;
+- a **grant** counts only if a **single grant row** is later on **both**.
+
+It must be one row, not maxima taken across rows: two grants, one later on each axis, would
+otherwise combine to beat a withdrawal that neither beats alone. Equal timestamps resolve to
+withdrawn.
+
+The migration also changes `consents.received_at` from `DEFAULT now()` to
+`DEFAULT clock_timestamp()`. `now()` is transaction time, so every row in one sync batch shared an
+identical arrival instant - which, under "later on both", made a withdrawal and a re-grant uploaded
+together indistinguishable on the server axis and left the re-grant permanently ineffective. This
+was found by an existing test failing, not by inspection.
+
+**Cost:** the rule is biased toward withdrawal, so a skewed clock can delay a legitimate re-grant.
+For `health_data_processing`, where withdrawal may stop the app functioning, "fail closed" is not
+self-evidently right; see open question 15 in data-protection.md.

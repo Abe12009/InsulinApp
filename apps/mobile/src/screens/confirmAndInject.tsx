@@ -204,7 +204,7 @@ export const CorrectInjectionScreen = ({
         <Notice
           tone="warn"
           testID="correction-explainer"
-          title={`Recorded: ${original.units.toFixed(1)} U, ${Math.floor(ageMinutes)} min ago.`}
+          title={`Recorded: ${original.units.toFixed(1)} U, ${Math.floor(Math.max(0, ageMinutes))} min ago.`}
           body="The original entry is kept - a correction is added alongside it, so the history stays honest. Enter the dose and the time that were actually right."
         />
         <NumericField

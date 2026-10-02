@@ -63,6 +63,24 @@ Suite files: `test/calculate.test.ts` (table-driven, `R*`) and `test/properties.
 | **SR-17a** | The warning fires on exactly that condition and nothing else | `R12 > warning state for below target with no IOB` / `at target with IOB` / `above target with IOB` / `below target with fully decayed IOB` / `below target with partially decayed IOB` |
 | **SR-17b** | `warnings` is present and empty when there is nothing to flag | `R10 > reports every intermediate value` (asserts `warnings: []`) |
 
+## Differential check against an independent implementation
+
+`packages/dosing-engine/differential/` holds a second implementation of the dosing rules in
+Python, **transcribed from this package's README** - the formula block, the gate-order table, the
+plausibility bounds and the warnings table - rather than from the TypeScript source. `npm run
+differential` generates 5,125 cases (every boundary named in this document plus 5,000 seeded random
+inputs), computes the reference answer for each, and asserts the TypeScript engine agrees on the
+outcome kind, the reason code, the dose and every breakdown field to within 1e-12.
+
+The harness has itself been mutation-tested: changing the reference's soft cap from 15 to 16 U
+produces 10 disagreements, and flipping its tie-rounding from down to up produces 9. A green run
+therefore means something.
+
+**What it cannot prove.** The same author wrote the README and the TypeScript, so this is a second
+expression of one understanding, not an independent one. It catches transcription slips,
+operation-order differences, float handling and gate-order mistakes. It cannot catch a misreading
+of the clinical intent made consistently in both places - only a clinician reading the README can.
+
 ## Not yet covered by any test
 
 Deliberate gaps, listed so they are not mistaken for proven behaviour:
