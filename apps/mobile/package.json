@@ -9,7 +9,8 @@
     "ios": "expo start --ios",
     "test": "jest",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "soak": "node scripts/soak.mjs"
   },
   "dependencies": {
     "@insuliscan/dosing-engine": "*",
