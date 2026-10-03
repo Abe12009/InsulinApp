@@ -12,7 +12,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .coverage import MIN_SAMPLES_PER_DISH, coverage_summary, dish_register
+from .bootstrap import BOOTSTRAP_CONFIDENCE, BOOTSTRAP_RESAMPLES, BOOTSTRAP_SEED
+from .coverage import (
+    MIN_SAMPLES_PER_DISH,
+    DishCoverage,
+    coverage_summary,
+    dish_register,
+)
 from .groundtruth import (
     GroundTruthMeal,
     Prediction,
@@ -23,9 +29,14 @@ from .groundtruth import (
 from .metrics import (
     DEFAULT_ICRS,
     DEFAULT_INCREMENTS,
+    DOSE_ERROR_THRESHOLDS_U,
+    MIN_SAMPLES_FOR_TAIL_CLAIM,
+    REFERENCE_ICR_G_PER_U,
+    REFERENCE_INCREMENT_U,
     AbstentionMetrics,
     ScoredMeal,
     carb_error,
+    describe_p95,
     dose_error_sweep,
     interval_quality,
 )
@@ -110,6 +121,8 @@ def render(
     known_dish_ids: list[str] | None = None,
     icrs: tuple[float, ...] = DEFAULT_ICRS,
     increments: tuple[float, ...] = DEFAULT_INCREMENTS,
+    dish_icr: float = REFERENCE_ICR_G_PER_U,
+    dish_increment: float = REFERENCE_INCREMENT_U,
 ) -> str:
     predictor_names = sorted(
         {f"{p.predictor_name} {p.predictor_version}".strip() for p in evaluation.predictions}
@@ -179,15 +192,28 @@ def render(
                 f"{d.icr_g_per_u:g}",
                 f"{d.increment_u:g}",
                 f"{d.mean_u:.2f}",
-                f"{d.p95_u:.2f}",
+                describe_p95(d.p95_u, d.n),
                 f"{d.max_u:.2f}",
             ]
             + [f"{d.share_above[t] * 100:.1f} %" for t in thresholds]
             for d in sweep
         ],
     )
+    out += [
+        "",
+        f"P95 is withheld below {MIN_SAMPLES_FOR_TAIL_CLAIM} meals. Max is not: max is the worst error",
+        "actually observed, a fact making no distributional claim, while P95 claims to locate a",
+        "quantile of a distribution barely sampled. One bad meal in twenty shows in max and is",
+        "invisible to a nearest-rank P95, which picks the 19th of 20 values - so the two are always",
+        "read together.",
+    ]
 
-    register = dish_register(evaluation.scored, known_dish_ids=known_dish_ids)
+    register = dish_register(
+        evaluation.scored,
+        known_dish_ids=known_dish_ids,
+        icr_g_per_u=dish_icr,
+        increment_u=dish_increment,
+    )
     sufficient, total = coverage_summary(register)
     out += [
         "",
@@ -199,12 +225,80 @@ def render(
         "`cv_eval/coverage.py`. Below it no error figure is shown at all, because a number with a",
         "caveat gets read as a number.",
         "",
+        f"Intervals are {BOOTSTRAP_CONFIDENCE * 100:g} % percentile bootstrap, {BOOTSTRAP_RESAMPLES}",
+        f"resamples, seeded ({BOOTSTRAP_SEED}) so two runs of this report agree exactly. Resampling is",
+        "at the meal level, which is the unit of independence. The confidence level and the resample",
+        "count are both placeholders flagged for a statistician.",
+        "",
+        "### Carbohydrate error per dish",
+        "",
     ]
     out += _table(
-        ["dish_id", "n", "MAE", "bias"],
-        [[d.dish_id, str(d.n), d.describe_mae(), d.describe_bias()] for d in register],
+        ["dish_id", "n", "MAE", f"MAE {BOOTSTRAP_CONFIDENCE * 100:g} % CI", "bias", "bias CI"],
+        [
+            [
+                d.dish_id,
+                str(d.n),
+                d.describe_mae(),
+                d.describe_interval("mae_g", "g"),
+                d.describe_bias(),
+                d.describe_interval("bias_g", "g"),
+            ]
+            for d in register
+        ],
     )
+    out += _dish_dose_section(register, dish_icr, dish_increment)
     return "\n".join(out) + "\n" + _acceptance_section()
+
+
+def _dish_dose_section(
+    register: list[DishCoverage], dish_icr: float, dish_increment: float
+) -> list[str]:
+    """Per-dish dose error at ONE reference pair, with the ratio named in the heading.
+
+    One ratio rather than a sweep: 27 dishes across four ratios and two increments is 216 rows nobody
+    reads. The cost is that these figures are ratio-specific, so the heading says which ratio - the
+    sweep above remains the ratio-independent view.
+    """
+    thresholds = sorted(DOSE_ERROR_THRESHOLDS_U)
+    out = [
+        "",
+        f"### Dose error per dish, at ICR {dish_icr:g} g/U and a {dish_increment:g} U pen step",
+        "",
+        f"ICR {dish_icr:g} is an engineer's placeholder for the per-dish view, flagged for a clinician,",
+        "and named here so these figures cannot be mistaken for ratio-independent ones.",
+        "",
+        f"P95 is withheld below {MIN_SAMPLES_FOR_TAIL_CLAIM} samples even where MAE is shown: a claim",
+        "about a tail needs more data than a claim about an average. Max is never withheld.",
+        "",
+    ]
+    headers = ["dish_id", "n", "mean", "P95", "max"]
+    for threshold in thresholds:
+        headers += [f"share > {threshold:g} U", "CI"]
+
+    rows = []
+    for dish in register:
+        if dish.dose is None:
+            # No point figure, so no dose figures either - the same rule, applied consistently.
+            rows.append(
+                [dish.dish_id, str(dish.n), dish.describe_mae(), "-", "-"]
+                + ["-", "-"] * len(thresholds)
+            )
+            continue
+        row = [
+            dish.dish_id,
+            str(dish.n),
+            f"{dish.dose.mean_u:.2f}",
+            dish.dose.describe_p95(dish.n),
+            f"{dish.dose.max_u:.2f}",
+        ]
+        for threshold in thresholds:
+            row += [
+                f"{dish.dose.share_above[threshold] * 100:.1f} %",
+                dish.describe_interval(f"share_above_{threshold:g}", "%"),
+            ]
+        rows.append(row)
+    return out + _table(headers, rows)
 
 
 def _acceptance_section() -> str:
@@ -242,6 +336,21 @@ def main(argv: list[str] | None = None) -> int:
         dest="icrs",
         help="carb ratio to sweep, repeatable (default 5, 8, 12, 15)",
     )
+    parser.add_argument(
+        "--dish-icr",
+        type=float,
+        default=REFERENCE_ICR_G_PER_U,
+        help=(
+            f"carb ratio for the PER-DISH dose table, which fixes one rather than sweeping "
+            f"(default {REFERENCE_ICR_G_PER_U:g}, a placeholder)"
+        ),
+    )
+    parser.add_argument(
+        "--dish-increment",
+        type=float,
+        default=REFERENCE_INCREMENT_U,
+        help=f"pen increment for the per-dish dose table (default {REFERENCE_INCREMENT_U:g})",
+    )
     args = parser.parse_args(argv)
 
     dish_ids = load_dish_ids(args.dishes) if args.dishes.exists() else None
@@ -252,6 +361,8 @@ def main(argv: list[str] | None = None) -> int:
         evaluation,
         known_dish_ids=sorted(dish_ids) if dish_ids else None,
         icrs=tuple(args.icrs) if args.icrs else DEFAULT_ICRS,
+        dish_icr=args.dish_icr,
+        dish_increment=args.dish_increment,
     )
 
     if args.out:

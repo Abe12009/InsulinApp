@@ -27,7 +27,19 @@ Scores carbohydrate predictions against weighed ground truth and prints a Markdo
   perfectly. Both failure directions are visible or neither is.
 - **Per-dish coverage register** — counts per dish, and a per-dish error figure **only** at or above
   `MIN_SAMPLES_PER_DISH`. Below it the report prints `insufficient data (n=3, need 20)` — never a
-  number, not even a parenthesised one, because a reader skims numbers and ignores caveats.
+  number, not even a parenthesised one, because a reader skims numbers and ignores caveats. Each dish
+  also gets a dose-error row at one reference ratio, named in the heading.
+- **Bootstrap confidence intervals** on every per-dish figure — MAE, signed bias, and the share of
+  meals above 1 U and above 2 U. A bare MAE of 12 g prints identically at n=20 and n=200; the interval
+  is the only thing on the page that tells those apart. Percentile bootstrap, resampled at the **meal**
+  level, **seeded** so two runs of the report are byte-identical.
+- **Two sample-size gates, not one.** `MIN_SAMPLES_PER_DISH` asks "can we say anything about this dish";
+  the higher `MIN_SAMPLES_FOR_TAIL_CLAIM` asks "can we make a claim about its **tail**". Below the
+  second, P95 prints `not reliable at this n (n=25, need 40)` rather than a number — nearest-rank P95
+  over 20 samples is the 19th value, so it cannot see a one-in-twenty event and would print a
+  reassuring figure precisely where it is blindest. **Max is never gated**: max is the worst error
+  actually observed, a fact making no distributional claim, which is why one bad meal in twenty shows
+  up in max and is silent in P95. The two are always read together.
 
 The report **never says "pass"** and never fills a threshold. It reproduces the acceptance table
 empty, with a "set by" column naming who owes each number.
@@ -53,8 +65,9 @@ into a second dosing engine. Don't.
 
 ```
 cv_eval/rounding.py      the one fenced piece of dose arithmetic
-cv_eval/metrics.py       carb error, interval quality, dose error, abstention
-cv_eval/coverage.py      per-dish register and the insufficient-data rule
+cv_eval/metrics.py       carb error, interval quality, dose error, abstention, the tail gate
+cv_eval/bootstrap.py     seeded percentile bootstrap; the only randomness in the project
+cv_eval/coverage.py      per-dish register, the insufficient-data rule, per-dish dose error
 cv_eval/groundtruth.py   loading and the typed objects the scorer works with
 cv_eval/validate_ground_truth.py   every rule about a valid row, and the validator CLI
 cv_eval/predictors.py    the Predictor protocol - no baseline ships, see below
@@ -178,7 +191,26 @@ Everything below was decided by an engineer so the code could run. None of it is
 | 22 | The plate-total check is valid only against **as-served** weights, and only when every component on the plate has a row | dietitian |
 | 23 | A blank `component_name` is an error — a weighed row that does not say what was weighed cannot be audited | dietitian |
 | 24 | Implausible values **warn** rather than block, so the run still completes | protocol owner |
+| 25 | `MIN_SAMPLES_FOR_TAIL_CLAIM = 40` before a P95 is printed at all | statistician |
+| 26 | `BOOTSTRAP_RESAMPLES = 2000` | statistician |
+| 27 | `BOOTSTRAP_CONFIDENCE = 0.95` as the interval level | statistician + clinician |
+| 28 | A **percentile** bootstrap rather than BCa or studentised | statistician |
+| 29 | Resampling at the **meal** level as the unit of independence | statistician |
+| 30 | The per-dish dose table fixes **ICR 12 g/U with a 0.5 U pen step** rather than sweeping | clinician |
+| 31 | Max is reported at any n; only P95 is gated | statistician |
 
-Rows 9–11, 14 and 18–23 are the dietitian's; 1–3 and 16 are the clinician's; 17 and 24 belong to
-whoever owns the collection protocol. Until rows 1 and 16 are answered, this harness can say what a
-predictor's error **is**, but nothing about whether it is **acceptable**.
+Rows 9–11, 14 and 18–23 are the dietitian's; 1–3, 16 and 30 are the clinician's; 17 and 24 belong to
+whoever owns the collection protocol; 25–29 and 31 are the statistician's. Until rows 1 and 16 are
+answered, this harness can say what a predictor's error **is**, but nothing about whether it is
+**acceptable**.
+
+One finding the statistician should see rather than discover: `tests/test_bootstrap.py` measures the
+bootstrap's own coverage and records that a nominal 95 % percentile interval covers **0.95** on a
+symmetric distribution but only **0.908** at n=40 on a skewed one (0.925 at n=200). Carb errors are
+skewed — many small ones and a few catastrophic meals — so the per-dish intervals in the report are, if
+anything, slightly optimistic. That is an argument for a different interval method or a higher
+confidence level, and it is a decision for a statistician rather than an engineer.
+
+`BOOTSTRAP_SEED` is not in the table because its **value** means nothing; its fixity is the point. An
+unseeded bootstrap publishes a different interval every run, and a figure that moves when nothing
+changed cannot be reviewed.

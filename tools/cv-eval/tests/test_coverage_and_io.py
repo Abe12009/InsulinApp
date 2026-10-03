@@ -6,17 +6,27 @@ from pathlib import Path
 
 import pytest
 
-from cv_eval.coverage import INSUFFICIENT_DATA, coverage_summary, dish_register
+from cv_eval.coverage import (
+    INSUFFICIENT_DATA,
+    MIN_SAMPLES_PER_DISH,
+    coverage_summary,
+    dish_register,
+)
 from cv_eval.groundtruth import (
     GroundTruthError,
     load_dish_ids,
     load_ground_truth,
     load_predictions,
 )
-from cv_eval.metrics import ScoredMeal
+from cv_eval.metrics import (
+    MIN_SAMPLES_FOR_TAIL_CLAIM,
+    TAIL_NOT_RELIABLE,
+    AbstentionMetrics,
+    ScoredMeal,
+)
 from cv_eval.predictors import MealContext, Predictor, run_predictor
 from cv_eval.groundtruth import Prediction
-from cv_eval.report import evaluate, main, render
+from cv_eval.report import Evaluation, evaluate, main, render
 
 from .synthetic import csv_file as _csv
 from .synthetic import row as _row
@@ -353,6 +363,24 @@ class TestReport:
         for icr in ("5", "8", "12", "15"):
             assert f"| {icr} |" in report
 
+    def test_the_per_dish_dose_table_names_the_ratio_it_used(self) -> None:
+        # These figures are ratio-specific, unlike the sweep, so the heading has to say which ratio.
+        report = self._report()
+        assert "### Dose error per dish, at ICR 12 g/U and a 0.5 U pen step" in report
+        assert "placeholder" in report
+
+    def test_the_report_explains_why_max_is_shown_beside_p95(self) -> None:
+        report = self._report()
+        assert "Max is not" in report
+        assert "Max is never withheld" in report
+
+    def test_the_bootstrap_settings_are_stated_in_the_report(self) -> None:
+        report = self._report()
+        assert "95 % percentile bootstrap" in report
+        assert "2000" in report
+        assert "seeded" in report
+        assert "meal level" in report
+
     def test_the_cli_writes_a_report(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         out = tmp_path / "report.md"
         code = main(
@@ -368,3 +396,72 @@ class TestReport:
         assert code == 0
         assert "# CV evaluation report" in out.read_text(encoding="utf-8")
 
+
+
+class TestReportWithEnoughData:
+    """The rendered report at sample sizes that actually clear the gates.
+
+    The bundled example has one meal per dish, so every figure there is withheld. These fixtures are
+    the other half: one dish past the point gate only, one past the tail gate too.
+    """
+
+    def _render(self, counts: dict[str, int], resamples: int = 150) -> str:
+        scored = [
+            ScoredMeal(
+                meal_id=f"{dish}-{i}",
+                dish_id=dish,
+                true_carbs_g=60.0,
+                # One catastrophic meal per dish, the rest small errors: the one-bad-meal case.
+                predicted_carbs_g=180.0 if i == 0 else 60.0 + (i % 5) * 4,
+                interval_low_g=40.0,
+                interval_high_g=90.0,
+            )
+            for dish, count in counts.items()
+            for i in range(count)
+        ]
+        evaluation = Evaluation(
+            meals=[],
+            predictions=[],
+            scored=scored,
+            abstention=AbstentionMetrics(total_meals=len(scored), scored=len(scored)),
+        )
+        # dish_register is called inside render with the default resample count; patching it down would
+        # mean testing something other than what ships, so this runs the real 2000.
+        return render(evaluation)
+
+    def test_a_dish_past_the_point_gate_shows_mae_with_an_interval(self) -> None:
+        report = self._render({"khobz": MIN_SAMPLES_PER_DISH})
+        row = next(line for line in report.splitlines() if line.startswith("| khobz |"))
+        assert "insufficient data" not in row
+        assert "[" in row and "]" in row  # an interval, not a bare number
+
+    def test_a_dish_past_the_point_gate_only_has_its_p95_withheld(self) -> None:
+        report = self._render({"khobz": MIN_SAMPLES_PER_DISH})
+        dose_row = [line for line in report.splitlines() if line.startswith("| khobz |")][-1]
+        assert TAIL_NOT_RELIABLE in dose_row
+        assert f"need {MIN_SAMPLES_FOR_TAIL_CLAIM}" in dose_row
+
+    def test_the_bad_meal_is_visible_in_max_even_where_p95_is_withheld(self) -> None:
+        # The whole point of printing both: 20 meals, one of them 120 g out, and the only figure that
+        # shows it is max.
+        report = self._render({"khobz": MIN_SAMPLES_PER_DISH})
+        dose_row = [line for line in report.splitlines() if line.startswith("| khobz |")][-1]
+        assert TAIL_NOT_RELIABLE in dose_row
+        assert "10.00" in dose_row  # 120 g at ICR 12 is 10 U
+
+    def test_a_dish_past_the_tail_gate_shows_a_p95_number(self) -> None:
+        report = self._render({"khobz": MIN_SAMPLES_FOR_TAIL_CLAIM})
+        dose_row = [line for line in report.splitlines() if line.startswith("| khobz |")][-1]
+        assert TAIL_NOT_RELIABLE not in dose_row
+
+    def test_two_renders_of_the_same_data_are_byte_identical(self) -> None:
+        # Seeded bootstrap: a report that moved between runs could not be reviewed.
+        counts = {"khobz": MIN_SAMPLES_PER_DISH}
+        assert self._render(counts) == self._render(counts)
+
+    def test_both_gates_appear_in_one_report_without_contradicting_each_other(self) -> None:
+        report = self._render({"khobz": MIN_SAMPLES_FOR_TAIL_CLAIM, "harira": MIN_SAMPLES_PER_DISH})
+        khobz = [line for line in report.splitlines() if line.startswith("| khobz |")][-1]
+        harira = [line for line in report.splitlines() if line.startswith("| harira |")][-1]
+        assert TAIL_NOT_RELIABLE not in khobz
+        assert TAIL_NOT_RELIABLE in harira

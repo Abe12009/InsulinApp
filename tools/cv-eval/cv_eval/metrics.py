@@ -33,6 +33,43 @@ DEFAULT_INCREMENTS: tuple[float, ...] = (0.5, 1.0)
 #: Dose-error thresholds reported as shares, in units.
 DOSE_ERROR_THRESHOLDS_U: tuple[float, ...] = (1.0, 2.0)
 
+#: The single (ratio, increment) pair the PER-DISH dose table is computed at.
+#:
+#: PLACEHOLDER, both. The overall table sweeps every pair, but doing that per dish would be 27 dishes x
+#: 8 pairs of rows that nobody reads, so the per-dish view needs one reference - and an engineer picked
+#: it. A clinician should say which ratio the per-dish view ought to speak for, or that it should be a
+#: different one per population. The report always names the pair in the table heading, so these figures
+#: can never be mistaken for ratio-independent.
+REFERENCE_ICR_G_PER_U = 12.0
+REFERENCE_INCREMENT_U = 0.5
+
+#: Samples required before a P95 is printed as a number at all.
+#:
+#: This is a SECOND and strictly higher gate than `coverage.MIN_SAMPLES_PER_DISH`, and the two do
+#: different jobs: 20 asks "can we say anything about this dish", 40 asks "can we make a claim about its
+#: TAIL". Nearest-rank P95 over 20 samples is the 19th value, so it cannot see a one-in-twenty event -
+#: it would print a reassuring number precisely where it is blindest.
+#:
+#: PLACEHOLDER. 40 is an engineer's guess at "enough observations past the 95th percentile to mean
+#: something". Flagged for a statistician.
+MIN_SAMPLES_FOR_TAIL_CLAIM = 40
+
+TAIL_NOT_RELIABLE = "not reliable at this n"
+
+
+def describe_p95(
+    value: float, n: int, minimum: int = MIN_SAMPLES_FOR_TAIL_CLAIM, precision: int = 2
+) -> str:
+    """A P95 figure, or a refusal to give one.
+
+    Max is deliberately NOT gated this way. Max is "the worst thing we actually saw" - a fact, making no
+    distributional claim - whereas P95 claims to locate a quantile of a distribution we have barely
+    sampled. That asymmetry is why one bad meal in twenty shows up in max and is silent in P95.
+    """
+    if n < minimum:
+        return f"{TAIL_NOT_RELIABLE} (n={n}, need {minimum})"
+    return f"{value:.{precision}f}"
+
 
 @dataclass(frozen=True)
 class ScoredMeal:
