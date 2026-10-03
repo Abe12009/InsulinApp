@@ -12,7 +12,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .bootstrap import BOOTSTRAP_CONFIDENCE, BOOTSTRAP_RESAMPLES, BOOTSTRAP_SEED
+from .bootstrap import BOOTSTRAP_RESAMPLES, BOOTSTRAP_SEED
+from .intervals import CONFIDENCE_LEVEL
 from .coverage import (
     MIN_SAMPLES_PER_DISH,
     DishCoverage,
@@ -225,16 +226,34 @@ def render(
         "`cv_eval/coverage.py`. Below it no error figure is shown at all, because a number with a",
         "caveat gets read as a number.",
         "",
-        f"Intervals are {BOOTSTRAP_CONFIDENCE * 100:g} % percentile bootstrap, {BOOTSTRAP_RESAMPLES}",
-        f"resamples, seeded ({BOOTSTRAP_SEED}) so two runs of this report agree exactly. Resampling is",
-        "at the meal level, which is the unit of independence. The confidence level and the resample",
-        "count are both placeholders flagged for a statistician.",
+        f"Every interval below is at {CONFIDENCE_LEVEL * 100:g} %, by whichever method fits the figure.",
+        "",
+        f"MAE and bias: percentile bootstrap, {BOOTSTRAP_RESAMPLES} resamples, seeded ({BOOTSTRAP_SEED}) so",
+        "two runs of this report agree exactly. Resampling is at the meal level, which is the unit of",
+        "independence.",
+        "",
+        "The threshold shares: an EXACT binomial interval (Clopper-Pearson). A count of meals above a",
+        "threshold is binomial, and a bootstrap cannot bound a count it never observed - with 0 of 25",
+        "meals above the threshold every resample has zero events, giving a useless [0, 0]. The exact",
+        "method reasons about the rate instead and bounds it below 13.7 % at n=25, which on a safety",
+        "threshold is the difference between no information and a real upper limit.",
+        "",
+        "The two methods err in opposite directions: Clopper-Pearson is conservative (coverage at or",
+        "above nominal), the bootstrap slightly optimistic on skewed data. The confidence level is a",
+        "placeholder flagged for a statistician, as is the resample count.",
         "",
         "### Carbohydrate error per dish",
         "",
     ]
     out += _table(
-        ["dish_id", "n", "MAE", f"MAE {BOOTSTRAP_CONFIDENCE * 100:g} % CI", "bias", "bias CI"],
+        [
+            "dish_id",
+            "n",
+            "MAE",
+            f"MAE {CONFIDENCE_LEVEL * 100:g} % CI (bootstrap)",
+            "bias",
+            "bias CI (bootstrap)",
+        ],
         [
             [
                 d.dish_id,
@@ -274,7 +293,7 @@ def _dish_dose_section(
     ]
     headers = ["dish_id", "n", "mean", "P95", "max"]
     for threshold in thresholds:
-        headers += [f"share > {threshold:g} U", "CI"]
+        headers += [f"share > {threshold:g} U", f"{CONFIDENCE_LEVEL * 100:g} % CI (exact)"]
 
     rows = []
     for dish in register:

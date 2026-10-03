@@ -213,6 +213,11 @@ class DoseErrorMetrics:
     max_u: float
     #: threshold in units -> share of meals strictly above it
     share_above: dict[float, float]
+    #: threshold in units -> COUNT of meals strictly above it.
+    #:
+    #: Carried rather than reconstructed as round(share * n): the exact binomial interval for the share
+    #: needs an integer, and recovering one from a float is correct right up until it isn't.
+    count_above: dict[float, int]
 
 
 def dose_error(
@@ -237,6 +242,7 @@ def dose_error(
         )
         for m in meals
     ]
+    counts = {t: sum(1 for e in errors if e > t) for t in thresholds_u}
     return DoseErrorMetrics(
         icr_g_per_u=icr_g_per_u,
         increment_u=increment_u,
@@ -244,7 +250,8 @@ def dose_error(
         mean_u=sum(errors) / len(errors),
         p95_u=percentile_nearest_rank(errors, 95),
         max_u=max(errors),
-        share_above={t: sum(1 for e in errors if e > t) / len(errors) for t in thresholds_u},
+        share_above={t: counts[t] / len(errors) for t in thresholds_u},
+        count_above=counts,
     )
 
 

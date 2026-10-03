@@ -11,12 +11,12 @@ import random
 
 import pytest
 
-from cv_eval.bootstrap import (
-    BOOTSTRAP_CONFIDENCE,
-    BOOTSTRAP_RESAMPLES,
-    BOOTSTRAP_SEED,
+from cv_eval.bootstrap import BOOTSTRAP_RESAMPLES, BOOTSTRAP_SEED, bootstrap_intervals
+from cv_eval.intervals import (
+    CONFIDENCE_LEVEL,
+    METHOD_BOOTSTRAP,
+    METHOD_EXACT,
     ConfidenceInterval,
-    bootstrap_intervals,
 )
 from cv_eval.coverage import MIN_SAMPLES_PER_DISH, dish_register
 from cv_eval.metrics import (
@@ -136,11 +136,11 @@ class TestBootstrapCoverage:
         # Worth recording rather than hiding: a percentile bootstrap under-covers for a skewed
         # statistic at modest n. Carb errors are skewed - a few catastrophic meals and many small ones
         # - so the real intervals in the report are, if anything, slightly optimistic. One for the
-        # statistician reviewing BOOTSTRAP_CONFIDENCE.
+        # statistician reviewing CONFIDENCE_LEVEL.
         # Observed 0.908 at n=40, and 0.925 at n=200 - under nominal, improving slowly with n.
         coverage = self._coverage(lambda rng: rng.expovariate(1.0), true_value=1.0)
         assert 0.80 <= coverage <= 0.97, f"coverage {coverage:.3f}"
-        assert coverage < BOOTSTRAP_CONFIDENCE, "the undershoot is the point of this test"
+        assert coverage < CONFIDENCE_LEVEL, "the undershoot is the point of this test"
 
     def test_a_deliberately_too_narrow_interval_fails_the_coverage_check(self) -> None:
         # Proves the coverage check can fail, which is the only reason to trust the two above.
@@ -225,7 +225,8 @@ class TestGuards:
     def test_the_interval_carries_the_level_it_was_computed_at(self) -> None:
         # So a reader never has to guess which interval they are looking at.
         interval = bootstrap_intervals([1.0, 2.0, 3.0], MEAN, seed_key="k", resamples=50)["mean"]
-        assert interval.confidence == BOOTSTRAP_CONFIDENCE
+        assert interval.confidence == CONFIDENCE_LEVEL
+        assert interval.method == METHOD_BOOTSTRAP
         assert interval.resamples == 50
 
 
@@ -312,16 +313,21 @@ class TestRegisterIntegration:
         dish = self._dish_at(MIN_SAMPLES_FOR_TAIL_CLAIM)
         assert TAIL_NOT_RELIABLE not in dish.dose.describe_p95(dish.n)
 
-    def test_a_degenerate_share_interval_says_it_bounds_nothing(self) -> None:
-        # No meal is anywhere near 1 U out, so every resample gives a share of 0 %. [0, 0] would read
-        # as certainty; it is the absence of evidence.
+    def test_a_zero_event_share_is_bounded_rather_than_called_unbounded(self) -> None:
+        # This test used to assert the opposite. No meal is anywhere near 1 U out, so a bootstrap gave
+        # [0, 0] and had to admit it bounded nothing; the exact binomial interval bounds the RATE at
+        # 13.7 % from 20 observations, which is the number a safety threshold needs.
         meals = [meal(60, 61, "khobz", i) for i in range(MIN_SAMPLES_PER_DISH)]
         dish = _dish(dish_register(meals, resamples=200), "khobz")
         assert dish.intervals is not None
-        assert dish.intervals["share_above_1"].degenerate
+        interval = dish.intervals["share_above_1"]
+        assert interval.method == METHOD_EXACT
+        assert not interval.degenerate
+        assert interval.low == 0.0
+        assert interval.high > 0.0
         described = dish.describe_interval("share_above_1", "%")
-        assert "unbounded" in described
-        assert "never varied" in described
+        assert "unbounded" not in described
+        assert described == "[0.0, 16.8] %"  # exact CP upper for 0 of 20
 
     def test_the_share_interval_is_in_the_same_unit_as_the_figure_it_bounds(self) -> None:
         # Guards a unit bug that reads as a tight interval rather than as a mistake: a fraction-valued
@@ -333,6 +339,7 @@ class TestRegisterIntegration:
         interval = dish.intervals["share_above_1"]
         assert interval.low <= point_percent <= interval.high
         assert interval.high > 1.0, "a fraction-valued interval would cap out below 1"
+        assert interval.method == METHOD_EXACT
 
     def test_a_dish_with_no_samples_has_no_intervals(self) -> None:
         register = dish_register([], known_dish_ids=["rfissa"], resamples=50)
@@ -359,6 +366,7 @@ def _dish(register, dish_id: str):
 
 def test_describe_renders_both_bounds_and_the_unit() -> None:
     interval = ConfidenceInterval(low=1.234, high=5.678, degenerate=False)
+    assert interval.method == METHOD_BOOTSTRAP  # the default, since most intervals here are
     assert interval.describe("g") == "[1.2, 5.7] g"
     assert interval.describe() == "[1.2, 5.7]"
     assert interval.describe("U", precision=2) == "[1.23, 5.68] U"

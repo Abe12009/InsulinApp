@@ -374,12 +374,27 @@ class TestReport:
         assert "Max is not" in report
         assert "Max is never withheld" in report
 
-    def test_the_bootstrap_settings_are_stated_in_the_report(self) -> None:
+    def test_the_interval_settings_are_stated_in_the_report(self) -> None:
         report = self._report()
-        assert "95 % percentile bootstrap" in report
-        assert "2000" in report
-        assert "seeded" in report
+        assert "Every interval below is at 95 %" in report
+        assert "percentile bootstrap, 2000 resamples, seeded" in report
         assert "meal level" in report
+
+    def test_the_report_says_which_method_produced_which_column(self) -> None:
+        # Two CI methods sit in adjacent columns, so a reader must be able to tell them apart without
+        # reading the source.
+        report = self._report()
+        assert "MAE 95 % CI (bootstrap)" in report
+        assert "95 % CI (exact)" in report
+        assert "Clopper-Pearson" in report
+
+    def test_the_report_explains_why_the_shares_use_an_exact_interval(self) -> None:
+        report = self._report()
+        assert "cannot bound a count it never observed" in report
+        assert "13.7 %" in report
+        # And that the two methods err in opposite directions, which a reviewer needs to know.
+        assert "opposite directions" in report
+        assert "conservative" in report
 
     def test_the_cli_writes_a_report(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         out = tmp_path / "report.md"

@@ -12,9 +12,13 @@ Three decisions worth knowing:
 2. **Seeded, per dish.** Every draw comes from a `random.Random` instance seeded from the dish id, never
    from the global module RNG. Two runs of the report are byte-identical, and a dish's interval does not
    shift because another dish was added to the file.
-3. **Degeneracy is flagged, not hidden.** When no meal in the sample exceeded 2 U, the bootstrap CI for
-   "share above 2 U" is [0, 0] - which reads as certainty and is nothing of the kind. The bootstrap
-   cannot resample an event it never observed, so that interval bounds nothing and says so.
+3. **Degeneracy is flagged, not hidden.** When every resample produces the same value the interval
+   bounds nothing, and says so rather than presenting a zero width as precision.
+
+Used for MAE and signed bias ONLY. The threshold shares use an exact binomial interval
+(`intervals.clopper_pearson`), because a bootstrap cannot bound a count it never observed: with 0 of 25
+meals above the threshold, every resample has zero events and the interval is a useless [0, 0]. Read
+`intervals.py` before moving anything back here.
 
 This is the offline harness. The dosing engine remains a pure function with no randomness in it; nothing
 in this module ships to a device.
@@ -25,9 +29,9 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from typing import TypeVar
 
+from .intervals import CONFIDENCE_LEVEL, METHOD_BOOTSTRAP, ConfidenceInterval
 from .metrics import percentile_nearest_rank
 
 #: Resamples per interval.
@@ -38,38 +42,12 @@ from .metrics import percentile_nearest_rank
 #: a wobblier interval, not a wrong one.
 BOOTSTRAP_RESAMPLES = 2000
 
-#: Nominal coverage of the interval, as a fraction.
-#:
-#: PLACEHOLDER. 0.95 is convention, not a decision anyone made about this project. A clinician or
-#: statistician may well want something else for a safety figure. Flagged.
-BOOTSTRAP_CONFIDENCE = 0.95
-
 #: Base seed. The VALUE is arbitrary and meaningless; the fixity is the entire point - an unseeded
 #: bootstrap gives a different interval every run, and a figure that moves when nothing changed is a
 #: figure nobody can review. Flagged only so a statistician knows a seed exists.
 BOOTSTRAP_SEED = 20261003
 
 T = TypeVar("T")
-
-
-@dataclass(frozen=True)
-class ConfidenceInterval:
-    low: float
-    high: float
-    #: Every resample produced the same value, so the interval bounds nothing. Usually this means the
-    #: statistic counts an event that never occurred in the sample.
-    degenerate: bool
-    #: Nominal coverage, carried so a reader never has to guess which interval they are looking at.
-    confidence: float = BOOTSTRAP_CONFIDENCE
-    resamples: int = BOOTSTRAP_RESAMPLES
-
-    @property
-    def width(self) -> float:
-        return self.high - self.low
-
-    def describe(self, unit: str = "", precision: int = 1) -> str:
-        suffix = f" {unit}" if unit else ""
-        return f"[{self.low:.{precision}f}, {self.high:.{precision}f}]{suffix}"
 
 
 def _interval(values: list[float], confidence: float, resamples: int) -> ConfidenceInterval:
@@ -85,6 +63,7 @@ def _interval(values: list[float], confidence: float, resamples: int) -> Confide
         low=low,
         high=high,
         degenerate=math.isclose(low, high) and all(math.isclose(v, values[0]) for v in values),
+        method=METHOD_BOOTSTRAP,
         confidence=confidence,
         resamples=resamples,
     )
@@ -94,7 +73,7 @@ def bootstrap_intervals(
     sample: Sequence[T],
     statistics: dict[str, Callable[[Sequence[T]], float]],
     seed_key: str,
-    confidence: float = BOOTSTRAP_CONFIDENCE,
+    confidence: float = CONFIDENCE_LEVEL,
     resamples: int = BOOTSTRAP_RESAMPLES,
     base_seed: int = BOOTSTRAP_SEED,
 ) -> dict[str, ConfidenceInterval]:

@@ -1,15 +1,17 @@
-"""Mutation check on the bootstrap and the tail gate.
+"""Mutation check on both interval methods and the tail gate.
 
 Companion to test_mutation.py, same discipline: for each piece of logic, write the plausible BUG and
 assert it produces a different answer on the fixtures.
 
-A bootstrap is easy to write so that it produces plausible-looking numbers and wrong widths, and the
+An interval is easy to write so that it produces plausible-looking numbers and wrong widths, and the
 dangerous direction is always the narrow one - a too-tight interval claims precision the data does not
-support, which is exactly the failure the intervals were added to prevent.
+support, which is exactly the failure the intervals were added to prevent. The Clopper-Pearson mutants
+below include the two that the switch away from the bootstrap was made to fix.
 """
 
 from __future__ import annotations
 
+import math
 import random
 import statistics
 
@@ -17,6 +19,12 @@ import pytest
 
 from cv_eval.bootstrap import bootstrap_intervals
 from cv_eval.coverage import MIN_SAMPLES_PER_DISH
+from cv_eval.intervals import (
+    CONFIDENCE_LEVEL,
+    binomial_tail_at_least,
+    binomial_tail_at_most,
+    clopper_pearson,
+)
 from cv_eval.metrics import (
     MIN_SAMPLES_FOR_TAIL_CLAIM,
     TAIL_NOT_RELIABLE,
@@ -160,3 +168,118 @@ class TestTailGateMutants:
         assert TAIL_NOT_RELIABLE in describe_p95(stats.max_u, stats.n), (
             "the mutant gates max too, hiding the only visible evidence of the bad meal"
         )
+
+
+class TestClopperPearsonMutants:
+    """Plausible bugs in the exact binomial interval.
+
+    The first two are the ones this method was introduced to fix: both produce a zero-width interval at a
+    zero count, which is the failure that made the bootstrap unusable for a safety threshold.
+    """
+
+    TAIL = (1 - CONFIDENCE_LEVEL) / 2
+
+    def test_a_wald_interval_collapses_to_zero_width_at_a_zero_count(self) -> None:
+        # The textbook normal approximation, p +- 1.96 * sqrt(p(1-p)/n). At p = 0 the standard error is
+        # 0, so the interval is exactly [0, 0] - the same uselessness as the bootstrap, reached by a
+        # different route, and the single best argument for an exact method.
+        events, trials = 0, 25
+        share = events / trials
+        spread = math.sqrt(share * (1 - share) / trials)
+        mutant_low, mutant_high = share - 1.96 * spread, share + 1.96 * spread
+        assert mutant_low == 0.0 and mutant_high == 0.0
+
+        real = clopper_pearson(events, trials)
+        assert real.high == pytest.approx(0.1372, abs=1e-4)
+        assert real.high > mutant_high
+
+    def test_a_wald_interval_also_strays_outside_zero_and_one(self) -> None:
+        # 1 of 25: the normal approximation puts the lower bound below zero, which is not a probability.
+        events, trials = 1, 25
+        share = events / trials
+        spread = math.sqrt(share * (1 - share) / trials)
+        assert share - 1.96 * spread < 0.0
+        assert clopper_pearson(events, trials).low > 0.0
+
+    def test_short_circuiting_a_zero_count_to_a_zero_interval(self) -> None:
+        # The bug the brief forbids by name: "0 of 25" reported as [0, 0] and labelled unbounded.
+        real = clopper_pearson(0, 25)
+        assert (real.low, real.high) != (0.0, 0.0)
+        assert real.low == 0.0  # the lower bound alone IS zero, which is correct
+        assert real.degenerate is False
+
+    def test_short_circuiting_a_full_count_to_a_unit_interval(self) -> None:
+        real = clopper_pearson(25, 25)
+        assert (real.low, real.high) != (1.0, 1.0)
+        assert real.high == 1.0
+        assert real.low == pytest.approx(0.8628, abs=1e-4)
+
+    def test_trimming_each_tail_by_the_full_alpha_gives_a_90_percent_interval(self) -> None:
+        # alpha rather than alpha/2 per tail. Same mutant as for the bootstrap, same consequence: a 90 %
+        # interval wearing a 95 % label. Reproduced by asking for the level the mutant actually delivers.
+        real = clopper_pearson(5, 40)
+        mutant = clopper_pearson(5, 40, confidence=1 - 2 * self.TAIL * 2)
+        assert mutant.width < real.width
+        assert binomial_tail_at_least(5, 40, mutant.low) == pytest.approx(2 * self.TAIL, abs=1e-9)
+
+    def test_summing_the_upper_tail_to_k_minus_one_shifts_the_bound(self) -> None:
+        # P(X <= k) versus P(X <= k-1) is the classic off-by-one here, and it breaks the bracket: the
+        # resulting upper bound can fall below the observed rate.
+        events, trials = 5, 40
+        real = clopper_pearson(events, trials)
+        mutant_high = _invert_at_most(events - 1, trials, self.TAIL)
+        assert mutant_high < real.high
+        assert real.low <= events / trials <= real.high
+
+    def test_swapping_the_two_tails_breaks_the_bracket(self) -> None:
+        # Using P(X <= k) for the lower bound and P(X >= k) for the upper. The bounds end up on the wrong
+        # sides of the point estimate, which is why bracketing is asserted over a whole sweep.
+        events, trials = 5, 40
+        real = clopper_pearson(events, trials)
+        mutant_low = _invert_at_most(events, trials, self.TAIL)
+        mutant_high = _invert_at_least(events, trials, self.TAIL)
+        assert real.low <= events / trials <= real.high
+        assert not mutant_low <= events / trials <= mutant_high
+
+    def test_using_the_bootstrap_for_a_zero_event_share_is_degenerate(self) -> None:
+        # The before-and-after, in one assertion. Same data, two methods: the bootstrap bounds nothing,
+        # the exact interval bounds the rate below 17 %.
+        zero_events = [0.0] * 20
+        bootstrapped = bootstrap_intervals(
+            zero_events, {"share": lambda s: sum(s) / len(s) * 100}, seed_key="k", resamples=200
+        )["share"]
+        assert bootstrapped.degenerate
+        assert bootstrapped.width == 0
+
+        exact = clopper_pearson(0, 20).scaled(100)
+        assert not exact.degenerate
+        assert exact.high == pytest.approx(16.84, abs=0.01)
+
+    def test_a_point_estimate_with_no_interval_at_all_says_nothing_about_the_rate(self) -> None:
+        # The state before this change: "0.0 %" on its own. Two very different datasets, same cell.
+        assert clopper_pearson(0, 5).high > clopper_pearson(0, 100).high
+        assert clopper_pearson(0, 5).high == pytest.approx(0.5218, abs=1e-4)
+        assert clopper_pearson(0, 100).high == pytest.approx(0.0362, abs=1e-4)
+
+
+def _invert_at_most(k: int, n: int, tail: float) -> float:
+    """Bisection on P(X <= k | p) = tail, written out so the mutants above can misuse it deliberately."""
+    low, high = 0.0, 1.0
+    for _ in range(200):
+        middle = (low + high) / 2
+        if binomial_tail_at_most(k, n, middle) > tail:
+            low = middle
+        else:
+            high = middle
+    return (low + high) / 2
+
+
+def _invert_at_least(k: int, n: int, tail: float) -> float:
+    low, high = 0.0, 1.0
+    for _ in range(200):
+        middle = (low + high) / 2
+        if binomial_tail_at_least(k, n, middle) < tail:
+            low = middle
+        else:
+            high = middle
+    return (low + high) / 2

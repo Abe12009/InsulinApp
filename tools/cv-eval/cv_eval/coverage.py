@@ -8,8 +8,11 @@ Three rules enforced here, all of them about not overstating what a thin dataset
 
 1. **Below `MIN_SAMPLES_PER_DISH`, no error figure is produced at all** - not a number with a caveat,
    not a number in parentheses. A reader skims numbers and ignores caveats.
-2. **Every point figure carries a bootstrap confidence interval.** A bare MAE prints identically at
-   n=20 and n=200; the interval is the only thing on the page that distinguishes them.
+2. **Every point figure carries a confidence interval**, by the method that fits it. A bare MAE prints
+   identically at n=20 and n=200; the interval is the only thing on the page that distinguishes them.
+   MAE and bias get a percentile bootstrap; the threshold shares get an EXACT binomial interval
+   (Clopper-Pearson), because a count of events in n trials is binomial and because a bootstrap cannot
+   bound a count of zero - see `intervals.py`.
 3. **P95 is gated separately and higher** (`metrics.MIN_SAMPLES_FOR_TAIL_CLAIM`), because a claim about
    a tail needs more data than a claim about an average. Max is never gated: it is a fact, not an
    estimate.
@@ -17,16 +20,10 @@ Three rules enforced here, all of them about not overstating what a thin dataset
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .bootstrap import (
-    BOOTSTRAP_CONFIDENCE,
-    BOOTSTRAP_RESAMPLES,
-    BOOTSTRAP_SEED,
-    ConfidenceInterval,
-    bootstrap_intervals,
-)
+from .bootstrap import BOOTSTRAP_RESAMPLES, BOOTSTRAP_SEED, bootstrap_intervals
+from .intervals import CONFIDENCE_LEVEL, ConfidenceInterval, clopper_pearson
 from .metrics import (
     DOSE_ERROR_THRESHOLDS_U,
     MIN_SAMPLES_FOR_TAIL_CLAIM,
@@ -103,24 +100,11 @@ class DishCoverage:
             return "-"
         interval = self.intervals[name]
         if interval.degenerate:
-            # [0, 0] on a share reads as certainty. It is the opposite: the bootstrap never saw the
-            # event, so it cannot resample it, and the interval bounds nothing.
+            # A bootstrap whose every resample agreed. Reporting the zero width as precision would be
+            # a false claim, so the cell says what it is. An exact interval never lands here: a count
+            # of zero events is an observation and is genuinely bounded.
             return f"{interval.describe(unit, precision)} unbounded: the resamples never varied"
         return interval.describe(unit, precision)
-
-
-def _share_above_percent(
-    meals: Sequence[ScoredMeal], threshold: float, icr: float, increment: float
-) -> float:
-    """Share of meals above `threshold`, as a PERCENTAGE.
-
-    Percent rather than a fraction on purpose: the report prints the point estimate as a percentage, so
-    a fraction here would put the interval and the figure it bounds in different units. That bug is easy
-    to write and easy to miss by eye - "2.2 % [0.0, 0.1]" looks like a tight interval rather than a
-    mistake - so the statistic is stored in the unit it is reported in.
-    """
-    share = dose_error(list(meals), icr, increment, thresholds_u=(threshold,)).share_above[threshold]
-    return share * 100
 
 
 def dish_register(
@@ -131,7 +115,7 @@ def dish_register(
     increment_u: float = REFERENCE_INCREMENT_U,
     thresholds_u: tuple[float, ...] = DOSE_ERROR_THRESHOLDS_U,
     resamples: int = BOOTSTRAP_RESAMPLES,
-    confidence: float = BOOTSTRAP_CONFIDENCE,
+    confidence: float = CONFIDENCE_LEVEL,
     base_seed: int = BOOTSTRAP_SEED,
 ) -> list[DishCoverage]:
     """Counts per dish, and error figures only where there is enough data to justify one.
@@ -164,10 +148,22 @@ def dish_register(
             "mae_g": lambda sample: carb_error(list(sample)).mae_g,
             "bias_g": lambda sample: carb_error(list(sample)).bias_g,
         }
+        intervals = bootstrap_intervals(
+            dish_meals,
+            statistics,
+            seed_key=dish_id,
+            confidence=confidence,
+            resamples=resamples,
+            base_seed=base_seed,
+        )
+
+        # The shares are binomial, so they get an exact interval rather than a resampled one. Scaled to
+        # percent through `scaled` so the interval and the point estimate it bounds cannot end up in
+        # different units - which has happened here once already.
         for threshold in thresholds_u:
-            statistics[f"share_above_{threshold:g}"] = (
-                lambda sample, t=threshold: _share_above_percent(sample, t, icr_g_per_u, increment_u)
-            )
+            intervals[f"share_above_{threshold:g}"] = clopper_pearson(
+                dose.count_above[threshold], len(dish_meals), confidence=confidence
+            ).scaled(100)
 
         register.append(
             DishCoverage(
@@ -175,14 +171,7 @@ def dish_register(
                 n=len(dish_meals),
                 mae_g=stats.mae_g,
                 bias_g=stats.bias_g,
-                intervals=bootstrap_intervals(
-                    dish_meals,
-                    statistics,
-                    seed_key=dish_id,
-                    confidence=confidence,
-                    resamples=resamples,
-                    base_seed=base_seed,
-                ),
+                intervals=intervals,
                 dose=DishDoseError(
                     icr_g_per_u=icr_g_per_u,
                     increment_u=increment_u,

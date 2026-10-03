@@ -29,10 +29,16 @@ Scores carbohydrate predictions against weighed ground truth and prints a Markdo
   `MIN_SAMPLES_PER_DISH`. Below it the report prints `insufficient data (n=3, need 20)` — never a
   number, not even a parenthesised one, because a reader skims numbers and ignores caveats. Each dish
   also gets a dose-error row at one reference ratio, named in the heading.
-- **Bootstrap confidence intervals** on every per-dish figure — MAE, signed bias, and the share of
-  meals above 1 U and above 2 U. A bare MAE of 12 g prints identically at n=20 and n=200; the interval
-  is the only thing on the page that tells those apart. Percentile bootstrap, resampled at the **meal**
-  level, **seeded** so two runs of the report are byte-identical.
+- **Confidence intervals on every per-dish figure**, by the method that fits the figure. A bare MAE of
+  12 g prints identically at n=20 and n=200; the interval is the only thing on the page that tells those
+  apart. **MAE and signed bias** get a percentile bootstrap, resampled at the **meal** level and
+  **seeded** so two runs of the report are byte-identical. **The threshold shares** get an **exact
+  binomial (Clopper-Pearson)** interval, because a count of meals above a threshold is binomial and
+  because a bootstrap cannot bound a count it never observed: with 0 of 25 meals above the threshold,
+  every resample has zero events and the bootstrap interval is a useless `[0, 0]`. The exact method
+  reasons about the rate instead and bounds it below **13.7 %** — on a safety threshold, the difference
+  between no information and a real upper limit. Both methods use one shared `CONFIDENCE_LEVEL`, and
+  every interval records which method produced it so the two adjacent columns can be told apart.
 - **Two sample-size gates, not one.** `MIN_SAMPLES_PER_DISH` asks "can we say anything about this dish";
   the higher `MIN_SAMPLES_FOR_TAIL_CLAIM` asks "can we make a claim about its **tail**". Below the
   second, P95 prints `not reliable at this n (n=25, need 40)` rather than a number — nearest-rank P95
@@ -66,6 +72,7 @@ into a second dosing engine. Don't.
 ```
 cv_eval/rounding.py      the one fenced piece of dose arithmetic
 cv_eval/metrics.py       carb error, interval quality, dose error, abstention, the tail gate
+cv_eval/intervals.py     the shared interval type, CONFIDENCE_LEVEL, and Clopper-Pearson (exact)
 cv_eval/bootstrap.py     seeded percentile bootstrap; the only randomness in the project
 cv_eval/coverage.py      per-dish register, the insufficient-data rule, per-dish dose error
 cv_eval/groundtruth.py   loading and the typed objects the scorer works with
@@ -192,24 +199,46 @@ Everything below was decided by an engineer so the code could run. None of it is
 | 23 | A blank `component_name` is an error — a weighed row that does not say what was weighed cannot be audited | dietitian |
 | 24 | Implausible values **warn** rather than block, so the run still completes | protocol owner |
 | 25 | `MIN_SAMPLES_FOR_TAIL_CLAIM = 40` before a P95 is printed at all | statistician |
-| 26 | `BOOTSTRAP_RESAMPLES = 2000` | statistician |
-| 27 | `BOOTSTRAP_CONFIDENCE = 0.95` as the interval level | statistician + clinician |
-| 28 | A **percentile** bootstrap rather than BCa or studentised | statistician |
+| 26 | `BOOTSTRAP_RESAMPLES = 2000` for the MAE and bias intervals | statistician |
+| 27 | `CONFIDENCE_LEVEL = 0.95`, one level shared by both interval methods | statistician + clinician |
+| 28 | A **percentile** bootstrap rather than BCa or studentised, for MAE and bias | statistician |
 | 29 | Resampling at the **meal** level as the unit of independence | statistician |
 | 30 | The per-dish dose table fixes **ICR 12 g/U with a 0.5 U pen step** rather than sweeping | clinician |
 | 31 | Max is reported at any n; only P95 is gated | statistician |
+| 32 | **Clopper-Pearson** (exact) for the threshold shares, rather than Wilson or Agresti-Coull | statistician |
+| 33 | Accepting Clopper-Pearson's **conservatism** as the right error for a safety threshold | statistician + clinician |
 
 Rows 9–11, 14 and 18–23 are the dietitian's; 1–3, 16 and 30 are the clinician's; 17 and 24 belong to
-whoever owns the collection protocol; 25–29 and 31 are the statistician's. Until rows 1 and 16 are
+whoever owns the collection protocol; 25–29 and 31–33 are the statistician's. Until rows 1 and 16 are
 answered, this harness can say what a predictor's error **is**, but nothing about whether it is
 **acceptable**.
 
-One finding the statistician should see rather than discover: `tests/test_bootstrap.py` measures the
-bootstrap's own coverage and records that a nominal 95 % percentile interval covers **0.95** on a
-symmetric distribution but only **0.908** at n=40 on a skewed one (0.925 at n=200). Carb errors are
-skewed — many small ones and a few catastrophic meals — so the per-dish intervals in the report are, if
-anything, slightly optimistic. That is an argument for a different interval method or a higher
-confidence level, and it is a decision for a statistician rather than an engineer.
+### For the statistician: the two methods err in opposite directions
+
+Both facts are measured by the test suite, not asserted by an engineer, and both are worth seeing rather
+than discovering.
+
+**The bootstrap (MAE, bias) under-covers on skewed data.** `tests/test_bootstrap.py` measures a nominal
+95 % percentile interval covering **0.950** on a symmetric distribution but only **0.908** at n=40 on a
+skewed one (0.925 at n=200). Carb errors are skewed — many small ones and a few catastrophic meals — so
+those intervals are, if anything, slightly optimistic.
+
+**Clopper-Pearson (the shares) over-covers.** `tests/test_intervals.py` computes exact coverage by
+summing the binomial probability of every outcome whose interval contains the true rate, and confirms it
+is at or above nominal at every rate tested — markedly so at a low rate (**above 0.98** at p = 0.02,
+n = 40), because the binomial is discrete and an exact interval must cover conservatively at every p.
+Those intervals are therefore wider than strictly necessary.
+
+That asymmetry was accepted deliberately: for a safety threshold, an interval that is too wide tells you
+less than you could know, while one that is too narrow tells you something false. But it is a judgement
+call, and a statistician may prefer Wilson or Agresti-Coull for the shares (narrower, better centred,
+approximate) and a BCa bootstrap or a higher `CONFIDENCE_LEVEL` for MAE. Rows 27, 28, 32 and 33.
+
+**Why the shares changed method at all.** They used to carry a bootstrap interval, and on the case that
+matters most it failed: with 0 of 25 meals above a threshold, every resample contains zero events, so the
+interval was `[0, 0]` and the report had to print "unbounded: the resamples never varied". A bootstrap
+cannot bound an event it never observed. The exact interval bounds that rate below **13.7 %**, which is
+the whole point of reporting it.
 
 `BOOTSTRAP_SEED` is not in the table because its **value** means nothing; its fixity is the point. An
 unseeded bootstrap publishes a different interval every run, and a figure that moves when nothing
