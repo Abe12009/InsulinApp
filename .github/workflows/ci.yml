@@ -67,3 +67,20 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
       - run: uv run pytest -q
+
+  cv-eval:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/cv-eval
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      # Includes the anti-drift check: tests/test_rounding.py imports
+      # packages/dosing-engine/differential/reference.py and asserts the transcribed
+      # rounding rule still agrees with it. An engine change that alters rounding
+      # fails HERE as well as in the engine job, which is the point.
+      - run: uv run pytest -q
+      # CLI smoke on the synthetic example files. No model, no dataset, no photos.
+      - run: uv run python -m cv_eval --ground-truth data/ground_truth.example.csv --predictions data/predictions.example.csv --out /tmp/report.md

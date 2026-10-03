@@ -1,0 +1,7 @@
+meal_id,kind,central_g,low_g,high_g,confidence,reason,predictor_name,predictor_version
+SYNTH-001,ESTIMATE,70,55,85,0.8,,synthetic-illustration,v0
+SYNTH-002,ESTIMATE,45,30,60,0.6,,synthetic-illustration,v0
+SYNTH-003,UNRECOGNIZED,,,,,DISH_NOT_IN_CATALOGUE,synthetic-illustration,v0
+SYNTH-004,LOW_CONFIDENCE,,,,,CONFIDENCE_BELOW_THRESHOLD,synthetic-illustration,v0
+SYNTH-005,ESTIMATE,40,25,70,0.5,,synthetic-illustration,v0
+SYNTH-006,ESTIMATE,38,30,45,0.9,,synthetic-illustration,v0

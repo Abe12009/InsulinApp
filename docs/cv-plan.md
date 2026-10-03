@@ -167,6 +167,15 @@ range columns. **Recorded, not done** — no schema change belongs in a planning
 
 Written before any model is chosen, so the model cannot be chosen to suit the metric.
 
+> **Implemented.** The harness described in this section now exists at
+> [`tools/cv-eval/`](../tools/cv-eval/README.md): every metric below, the per-dish coverage register,
+> the ground-truth CSV schema, the one-page
+> [collection protocol](../tools/cv-eval/docs/collection-protocol.md), the draft
+> [dish list](../tools/cv-eval/data/dishes.csv), and the predictor interface. It ships **no model and
+> no baseline**, and the acceptance table below is reproduced in its report **empty**. The assumptions
+> an engineer had to invent for the code to run are listed for clinician and dietitian review in that
+> README.
+
 ### Metrics
 
 **Carbohydrate error**
@@ -383,7 +392,8 @@ Build the evaluation harness and the ground-truth set. Ship **no CV at all**: a 
 picker with count and household-measure entry.
 
 **Exit criteria**
-- Harness computes every §3 metric from a flat ground-truth file, with per-dish breakdown.
+- ~~Harness computes every §3 metric from a flat ground-truth file, with per-dish breakdown.~~
+  **Done** — [`tools/cv-eval/`](../tools/cv-eval/README.md).
 - Ground-truth set meets the per-dish minimum (open parameter) for a first tranche of dishes,
   including at least the breads and two mixed dishes.
 - Clinician has filled the §3 threshold table. **The project does not proceed past Phase 0 without

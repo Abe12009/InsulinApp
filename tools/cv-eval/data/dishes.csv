@@ -1,0 +1,28 @@
+dish_id,display_name,category,hidden_carb_risk,portion_entry_mode,review_status,notes
+khobz,Khobz (semolina round loaf),bread,low,count,draft,Highest-volume carb item; carb density makes small volume errors large carb errors
+batbout,Batbout (pan-cooked pocket bread),bread,low,count,draft,
+harcha,Harcha (semolina pan bread),bread,medium,count,draft,Often made with butter; fat affects absorption not carbs
+msemen,Msemen (layered flatbread),bread,medium,count,draft,Layers hide volume; often served with honey
+baghrir,Baghrir (semolina pancake),bread,high,count,draft,Almost always served with honey or syrup - log as a component
+sliced_bread,Commercial sliced bread,bread,low,count,draft,Included as a labelled-product contrast with known carbs
+couscous_plain,Couscous (plain),staple,low,household_measure,draft,
+couscous_vegetables,Couscous with vegetables,staple,medium,household_measure,draft,
+couscous_tfaya,Couscous with tfaya,staple,high,household_measure,draft,Tfaya is caramelised onion with sugar and raisins
+rice_plain,Rice (plain),staple,low,household_measure,draft,Mound depth is not visible from above
+pasta_plain,Pasta (plain),staple,low,household_measure,draft,
+bissara,Bissara (split pea or fava puree),staple,medium,household_measure,draft,Thickness varies widely between households
+loubia,Loubia (white bean stew),staple,medium,household_measure,draft,
+lentils,Lentils,staple,medium,household_measure,draft,
+tagine_potato,Tagine with potato,mixed,high,household_measure,draft,Potato often submerged in sauce
+tagine_prunes,Tagine with prunes,mixed,high,household_measure,draft,Added sugar and dried fruit; carbs largely invisible
+rfissa,Rfissa,mixed,high,household_measure,draft,Shredded msemen under the dish - carbs are structurally hidden
+pastilla_savoury,Pastilla (savoury),mixed,high,count,draft,Pastry layers plus an icing-sugar dusting
+pastilla_sweet,Pastilla (sweet / milk),mixed,high,count,draft,
+tangia,Tangia,mixed,medium,household_measure,draft,
+harira,Harira,soup,high,household_measure,draft,Thickened with flour and legumes; carbs not visible at all
+sweet_mint_tea,Mint tea with sugar,drink,high,count,draft,Pure invisible carbohydrate; log sugar as a component with its mass
+chebakia,Chebakia,sweet,high,count,draft,Honey-soaked; mass of honey absorbed varies
+briouat_sweet,Briouat (sweet),sweet,high,count,draft,
+sellou,Sellou / sfouf,sweet,high,household_measure,draft,Very energy dense; small volumes carry large carb loads
+dates,Dates,sweet,low,count,draft,Carb per date varies by variety and size
+iftar_platter,Iftar platter (harira + chebakia + dates),combination,high,household_measure,draft,Tested as a combination because the per-dish evaluation misses the Ramadan pattern
