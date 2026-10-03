@@ -34,6 +34,8 @@ docs/adr                  architecture decision records
 docs/traceability.md      safety rule -> proving test
 docs/erd.md               database ER diagram
 docs/data-protection.md   health data, retention, erasure, 09-08 + GDPR
+docs/regulatory           intended use, hazard analysis, lifecycle gaps
+tools/cv-eval             CV evaluation harness (metrics only, no model)
 ```
 
 Nothing is sent anywhere: the app stores everything locally and makes no backend calls.
@@ -66,5 +68,10 @@ uv run pytest -q    # applies the migrations to a throwaway database
 - [apps/api/README.md](apps/api/README.md) - the database schema, and its gotchas
 - [docs/erd.md](docs/erd.md) - ER diagram
 - [docs/data-protection.md](docs/data-protection.md) - **health-data handling and its open questions**
+- [docs/regulatory/](docs/regulatory/) - **what this would have to become before anyone uses it**:
+  draft [intended use](docs/regulatory/intended-use.md) (two variants),
+  a [hazard analysis](docs/regulatory/risk-matrix.md) with severity and probability left for a
+  clinician, an [IEC 62304 self-assessment](docs/regulatory/software-lifecycle.md), and the ordered
+  [gap list](docs/regulatory/gaps.md). All four are developer drafts for specialists to correct.
 - [docs/adr/0004](docs/adr/0004-append-only-and-versioned-parameters.md) - append-only events,
   versioned parameters
