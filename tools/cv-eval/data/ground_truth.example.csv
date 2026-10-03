@@ -1,10 +1,10 @@
-meal_id,dish_id,component_name,grams_as_served,carbs_per_100g,composition_source,composition_version,photo_filename,reference_object,capture_height_cm,plate_state,photo_quality,portion_fraction,collected_at,collector,notes
-SYNTH-001,khobz,khobz loaf,120,52.0,SYNTHETIC-not-a-real-table,v0,SYNTH-001.jpg,plate_24cm,40,before_eating,good,1.0,2026-10-03,synthetic,Illustrative only - these numbers are invented
-SYNTH-002,tagine_potato,potato,180,17.0,SYNTHETIC-not-a-real-table,v0,SYNTH-002.jpg,plate_24cm,40,before_eating,good,1.0,2026-10-03,synthetic,
-SYNTH-002,tagine_potato,carrot,90,9.6,SYNTHETIC-not-a-real-table,v0,SYNTH-002.jpg,plate_24cm,40,before_eating,good,1.0,2026-10-03,synthetic,
-SYNTH-002,tagine_potato,olive oil,15,0.0,SYNTHETIC-not-a-real-table,v0,SYNTH-002.jpg,plate_24cm,40,before_eating,good,1.0,2026-10-03,synthetic,Logged as a component even at zero carbs - it is invisible in the photo
-SYNTH-003,sweet_mint_tea,sugar,24,100.0,SYNTHETIC-not-a-real-table,v0,SYNTH-003.jpg,glass_120ml,35,before_eating,dim,1.0,2026-10-03,synthetic,Entirely invisible carbohydrate
-SYNTH-004,harira,flour thickening,20,72.0,SYNTHETIC-not-a-real-table,v0,SYNTH-004.jpg,bowl_14cm,35,before_eating,good,1.0,2026-10-03,synthetic,
-SYNTH-004,harira,chickpeas,60,27.0,SYNTHETIC-not-a-real-table,v0,SYNTH-004.jpg,bowl_14cm,35,before_eating,good,1.0,2026-10-03,synthetic,
-SYNTH-005,couscous_plain,couscous,200,23.0,SYNTHETIC-not-a-real-table,v0,SYNTH-005.jpg,plate_24cm,45,before_eating,oblique,1.0,2026-10-03,synthetic,Deliberately a poor photo
-SYNTH-006,dates,dates,45,75.0,SYNTHETIC-not-a-real-table,v0,SYNTH-006.jpg,plate_24cm,40,before_eating,good,1.0,2026-10-03,synthetic,
+meal_id,dish_id,component_name,grams_as_served,carbs_per_100g,composition_source,composition_version,photo_filename,reference_object,capture_height_cm,plate_state,photo_quality,portion_fraction,plate_total_g,collected_at,collector,notes
+SYNTH-001,khobz,khobz loaf,120,52.0,SYNTHETIC-not-a-real-table,v0,SYNTH-001.jpg,plate_24cm,40,before_eating,good,1.0,120,2026-10-03,synthetic,Illustrative only - these numbers are invented
+SYNTH-002,tagine_potato,potato,180,17.0,SYNTHETIC-not-a-real-table,v0,SYNTH-002.jpg,plate_24cm,40,before_eating,good,1.0,285,2026-10-03,synthetic,Plate total stated because every component on this plate was weighed
+SYNTH-002,tagine_potato,carrot,90,9.6,SYNTHETIC-not-a-real-table,v0,SYNTH-002.jpg,plate_24cm,40,before_eating,good,1.0,285,2026-10-03,synthetic,
+SYNTH-002,tagine_potato,olive oil,15,0.0,SYNTHETIC-not-a-real-table,v0,SYNTH-002.jpg,plate_24cm,40,before_eating,good,1.0,285,2026-10-03,synthetic,Logged as a component even at zero carbs - it is invisible in the photo
+SYNTH-003,sweet_mint_tea,sugar,24,100.0,SYNTHETIC-not-a-real-table,v0,SYNTH-003.jpg,glass_120ml,35,before_eating,dim,1.0,,2026-10-03,synthetic,Entirely invisible carbohydrate - plate total left blank because the water was not weighed
+SYNTH-004,harira,flour thickening,20,72.0,SYNTHETIC-not-a-real-table,v0,SYNTH-004.jpg,bowl_14cm,35,before_eating,good,1.0,,2026-10-03,synthetic,Plate total left blank - the broth and meat carry no carbs and were not weighed
+SYNTH-004,harira,chickpeas,60,27.0,SYNTHETIC-not-a-real-table,v0,SYNTH-004.jpg,bowl_14cm,35,before_eating,good,1.0,,2026-10-03,synthetic,
+SYNTH-005,couscous_plain,couscous,200,23.0,SYNTHETIC-not-a-real-table,v0,SYNTH-005.jpg,plate_24cm,45,before_eating,oblique,1.0,200,2026-10-03,synthetic,Deliberately a poor photo - kept rather than retaken
+SYNTH-006,dates,dates,45,75.0,SYNTHETIC-not-a-real-table,v0,SYNTH-006.jpg,plate_24cm,40,before_eating,good,1.0,45,2026-10-03,synthetic,

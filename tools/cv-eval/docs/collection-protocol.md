@@ -37,7 +37,33 @@ ingredients visible in the data.
 8. **Shared dish?** Weigh the whole dish, record the full component weights, and set
    `portion_fraction` to the share actually served (e.g. `0.25`). Never estimate the share after
    serving.
-9. Record `collected_at`, `collector`, and anything odd in `notes`.
+9. **Weigh the plated dish and record `plate_total_g`** — *only* if every component on the plate has
+   a row above. This is the arithmetic cross-check that catches a transcription slip: the validator
+   compares it against the sum of the component weights and refuses the meal if they disagree.
+
+   **If anything on the plate was not weighed — broth, meat, water in a glass of tea — leave
+   `plate_total_g` blank.** A total that includes unweighed food will not match the sum, and forcing a
+   number to silence the warning destroys the only check there is. Blank earns a warning saying the
+   cross-check was skipped, which is the honest outcome.
+
+   The check only works because step 1 weighs components **as served** (after cooking, before
+   plating). Against raw weights it would fire on every cooked dish through water loss.
+10. Record `collected_at`, `collector`, and anything odd in `notes`.
+
+## Check the file before you trust it
+
+```bash
+cd tools/cv-eval
+uv run python -m cv_eval.validate_ground_truth --ground-truth <your.csv> --photos <your photo folder>
+```
+
+Every problem, with its line number, in one pass. **Errors** mean the file is not usable as ground
+truth and the command exits non-zero. **Warnings** mean a human should look — implausible, not
+impossible — and do not block anything. Run it before handing the file to anyone, and again after
+every edit.
+
+It cannot tell you whether the weights are **true**. Nothing can. A clean report means the file is
+internally consistent, not that the scale was read correctly.
 
 ## Rules that are not negotiable
 

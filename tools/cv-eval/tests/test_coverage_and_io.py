@@ -18,6 +18,9 @@ from cv_eval.predictors import MealContext, Predictor, run_predictor
 from cv_eval.groundtruth import Prediction
 from cv_eval.report import evaluate, main, render
 
+from .synthetic import csv_file as _csv
+from .synthetic import row as _row
+
 DATA = Path(__file__).resolve().parent.parent / "data"
 
 
@@ -101,7 +104,13 @@ class TestGroundTruth:
     def test_portion_fraction_scales_a_shared_dish(self) -> None:
         rows = _csv(
             [
-                _row(meal_id="M1", grams_as_served="200", carbs_per_100g="25", portion_fraction="0.5"),
+                _row(
+                    meal_id="M1",
+                    grams_as_served="200",
+                    carbs_per_100g="25",
+                    portion_fraction="0.5",
+                    plate_total_g="200",
+                ),
             ]
         )
         meals = load_ground_truth(rows)
@@ -359,45 +368,3 @@ class TestReport:
         assert code == 0
         assert "# CV evaluation report" in out.read_text(encoding="utf-8")
 
-
-# --------------------------------------------------------------------------------------
-# helpers
-# --------------------------------------------------------------------------------------
-
-_DEFAULTS = {
-    "meal_id": "M1",
-    "dish_id": "khobz",
-    "component_name": "khobz loaf",
-    "grams_as_served": "100",
-    "carbs_per_100g": "50",
-    "composition_source": "SYNTHETIC",
-    "composition_version": "v0",
-    "photo_filename": "M1.jpg",
-    "reference_object": "plate_24cm",
-    "capture_height_cm": "40",
-    "plate_state": "before_eating",
-    "photo_quality": "good",
-    "portion_fraction": "1.0",
-    "collected_at": "2026-10-03",
-    "collector": "synthetic",
-    "notes": "",
-}
-
-
-def _row(**override: str) -> dict[str, str]:
-    return {**_DEFAULTS, **override}
-
-
-def _csv(rows: list[dict[str, str]]) -> Path:
-    import tempfile
-
-    from cv_eval.groundtruth import GROUND_TRUTH_COLUMNS
-
-    handle = tempfile.NamedTemporaryFile(
-        "w", suffix=".csv", delete=False, newline="", encoding="utf-8"
-    )
-    handle.write(",".join(GROUND_TRUTH_COLUMNS) + "\n")
-    for row in rows:
-        handle.write(",".join(row[column] for column in GROUND_TRUTH_COLUMNS) + "\n")
-    handle.close()
-    return Path(handle.name)

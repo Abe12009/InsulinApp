@@ -1,4 +1,4 @@
-"""Ground-truth and prediction CSV schemas, with validation that refuses rather than guesses.
+"""Ground-truth and prediction CSV loading, and the typed objects the scorer works with.
 
 ONE ROW PER WEIGHED COMPONENT, not per dish. The collection protocol weighs each component before
 plating (docs/collection-protocol.md), so that is the unit the file records; a dish's true carbs are
@@ -6,6 +6,12 @@ the sum of its components. Recording only a dish total would discard the informa
 hidden carbs visible - the 15 g of oil and the 20 g of sugar have to be rows of their own.
 
 `photo_filename` is a REFERENCE ONLY. No image belongs in this repository.
+
+**The rules are not here.** Every rule about what makes a ground-truth row valid lives in
+`validate_ground_truth.py`, which this module calls. One definition, two behaviours: `load_ground_truth`
+raises on the FIRST error because a half-validated dataset is worse than none on the scoring path,
+while the validator CLI reports every problem at once for the person fixing the file. Duplicating the
+rules would give this repository two different definitions of a valid file.
 """
 
 from __future__ import annotations
@@ -14,24 +20,29 @@ import csv
 from dataclasses import dataclass
 from pathlib import Path
 
-GROUND_TRUTH_COLUMNS = (
-    "meal_id",
-    "dish_id",
-    "component_name",
-    "grams_as_served",
-    "carbs_per_100g",
-    "composition_source",
-    "composition_version",
-    "photo_filename",
-    "reference_object",
-    "capture_height_cm",
-    "plate_state",
-    "photo_quality",
-    "portion_fraction",
-    "collected_at",
-    "collector",
-    "notes",
+from .validate_ground_truth import (
+    GROUND_TRUTH_COLUMNS,
+    PHOTO_QUALITIES,
+    PLATE_STATES,
+    StructuralError,
+    read_rows,
+    validate_rows,
 )
+
+__all__ = [
+    "GROUND_TRUTH_COLUMNS",
+    "PREDICTION_COLUMNS",
+    "PLATE_STATES",
+    "PHOTO_QUALITIES",
+    "PREDICTION_KINDS",
+    "Component",
+    "GroundTruthError",
+    "GroundTruthMeal",
+    "Prediction",
+    "load_dish_ids",
+    "load_ground_truth",
+    "load_predictions",
+]
 
 PREDICTION_COLUMNS = (
     "meal_id",
@@ -45,8 +56,6 @@ PREDICTION_COLUMNS = (
     "predictor_version",
 )
 
-PLATE_STATES = ("before_eating", "partly_eaten")
-PHOTO_QUALITIES = ("good", "dim", "oblique", "occluded", "blurry")
 PREDICTION_KINDS = ("ESTIMATE", "LOW_CONFIDENCE", "UNRECOGNIZED")
 
 
@@ -137,86 +146,52 @@ def _float(row: dict[str, str], column: str, where: str, default: float | None =
 
 
 def load_ground_truth(path: Path, known_dish_ids: set[str] | None = None) -> list[GroundTruthMeal]:
-    """Load and validate. Raises on the first bad row - a half-validated dataset is worse than none."""
-    with path.open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        missing = set(GROUND_TRUTH_COLUMNS) - set(reader.fieldnames or [])
-        _require(not missing, f"{path.name}: missing columns {sorted(missing)}")
-        rows = list(reader)
+    """Load and validate. Raises on the first bad row - a half-validated dataset is worse than none.
 
-    _require(bool(rows), f"{path.name}: no data rows")
+    Validation is delegated to `validate_ground_truth.validate_rows`, which returns its problems in
+    check order, so the error raised here is the same one this function raised when it owned the rules
+    itself. Warnings are ignored: implausible-but-possible is the validator CLI's business, not a
+    reason to refuse to score.
 
-    components: list[Component] = []
-    for index, row in enumerate(rows, start=2):  # start=2: row 1 is the header
-        where = f"{path.name} line {index}"
-        meal_id = (row["meal_id"] or "").strip()
-        dish_id = (row["dish_id"] or "").strip()
-        _require(bool(meal_id), f"{where}: meal_id is blank")
-        _require(bool(dish_id), f"{where}: dish_id is blank")
-        if known_dish_ids is not None:
-            _require(
-                dish_id in known_dish_ids,
-                f"{where}: dish_id {dish_id!r} is not in the controlled list (data/dishes.csv)",
-            )
+    The photo-folder and plate-total-provenance checks are not applied here - this function has no
+    photo folder to check against.
+    """
+    try:
+        rows = read_rows(path)
+    except StructuralError as exc:
+        raise GroundTruthError(str(exc)) from exc
 
-        grams = _float(row, "grams_as_served", where)
-        carbs_per_100g = _float(row, "carbs_per_100g", where)
-        portion_fraction = _float(row, "portion_fraction", where, default=1.0)
-        _require(grams > 0, f"{where}: grams_as_served must be > 0, got {grams}")
-        _require(
-            0 <= carbs_per_100g <= 100,
-            f"{where}: carbs_per_100g must be 0-100, got {carbs_per_100g}",
+    report = validate_rows(rows, source=path.name, known_dish_ids=known_dish_ids)
+    if report.errors:
+        raise GroundTruthError(report.errors[0].message)
+
+    # Every field below is known-good, which is why this is a plain parse with no checks in it. Any
+    # guard added here would be a second definition of a valid row.
+    components = [
+        Component(
+            meal_id=(row["meal_id"] or "").strip(),
+            dish_id=(row["dish_id"] or "").strip(),
+            component_name=(row["component_name"] or "").strip(),
+            grams_as_served=float(row["grams_as_served"]),
+            carbs_per_100g=float(row["carbs_per_100g"]),
+            composition_source=(row["composition_source"] or "").strip(),
+            composition_version=(row["composition_version"] or "").strip(),
+            photo_filename=(row["photo_filename"] or "").strip(),
+            reference_object=(row["reference_object"] or "").strip(),
+            plate_state=(row["plate_state"] or "").strip(),
+            photo_quality=(row["photo_quality"] or "").strip(),
+            portion_fraction=float((row["portion_fraction"] or "").strip() or 1.0),
         )
-        _require(
-            0 < portion_fraction <= 1,
-            f"{where}: portion_fraction must be in (0, 1], got {portion_fraction}",
-        )
-
-        source = (row["composition_source"] or "").strip()
-        _require(
-            bool(source),
-            f"{where}: composition_source is blank - a carb figure with no provenance is not ground truth",
-        )
-        _require(bool((row["photo_filename"] or "").strip()), f"{where}: photo_filename is blank")
-
-        plate_state = (row["plate_state"] or "").strip()
-        photo_quality = (row["photo_quality"] or "").strip()
-        _require(plate_state in PLATE_STATES, f"{where}: plate_state must be one of {PLATE_STATES}")
-        _require(
-            photo_quality in PHOTO_QUALITIES,
-            f"{where}: photo_quality must be one of {PHOTO_QUALITIES}",
-        )
-
-        components.append(
-            Component(
-                meal_id=meal_id,
-                dish_id=dish_id,
-                component_name=(row["component_name"] or "").strip(),
-                grams_as_served=grams,
-                carbs_per_100g=carbs_per_100g,
-                composition_source=source,
-                composition_version=(row["composition_version"] or "").strip(),
-                photo_filename=(row["photo_filename"] or "").strip(),
-                reference_object=(row["reference_object"] or "").strip(),
-                plate_state=plate_state,
-                photo_quality=photo_quality,
-                portion_fraction=portion_fraction,
-            )
-        )
+        for row in rows
+    ]
 
     grouped: dict[str, list[Component]] = {}
     for component in components:
         grouped.setdefault(component.meal_id, []).append(component)
-
-    meals: list[GroundTruthMeal] = []
-    for meal_id, group in grouped.items():
-        dish_ids = {c.dish_id for c in group}
-        _require(
-            len(dish_ids) == 1,
-            f"{path.name}: meal_id {meal_id!r} has conflicting dish_ids {sorted(dish_ids)}",
-        )
-        meals.append(GroundTruthMeal(meal_id=meal_id, dish_id=group[0].dish_id, components=group))
-    return meals
+    return [
+        GroundTruthMeal(meal_id=meal_id, dish_id=group[0].dish_id, components=group)
+        for meal_id, group in grouped.items()
+    ]
 
 
 def load_predictions(path: Path) -> list[Prediction]:

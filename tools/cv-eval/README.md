@@ -55,7 +55,8 @@ into a second dosing engine. Don't.
 cv_eval/rounding.py      the one fenced piece of dose arithmetic
 cv_eval/metrics.py       carb error, interval quality, dose error, abstention
 cv_eval/coverage.py      per-dish register and the insufficient-data rule
-cv_eval/groundtruth.py   CSV schemas and validation that refuses rather than guesses
+cv_eval/groundtruth.py   loading and the typed objects the scorer works with
+cv_eval/validate_ground_truth.py   every rule about a valid row, and the validator CLI
 cv_eval/predictors.py    the Predictor protocol - no baseline ships, see below
 cv_eval/report.py        Markdown report and the CLI
 data/dishes.csv          controlled dish list, every row review_status=draft
@@ -72,6 +73,46 @@ uv run python -m cv_eval \
   --predictions data/predictions.example.csv \
   --out report.md
 ```
+
+## Validating a ground-truth file
+
+```bash
+# --photos is optional; omit it to skip the file-existence check
+uv run python -m cv_eval.validate_ground_truth \
+  --ground-truth data/ground_truth.example.csv \
+  --photos /path/to/photos
+```
+
+Reports **every** problem with its line number in one pass, and exits non-zero if any of them is an
+error. That is the difference from `load_ground_truth`, which raises on the **first** error: the loader
+is protecting the scoring path, the validator is helping the person who just spent a week weighing
+meals. Both call the same rules — they live once, in `cv_eval/validate_ground_truth.py` — because two
+copies would drift and this repository would then hold two definitions of a valid file.
+
+**Errors** (exit 1) mean the file is not usable as ground truth: a weight that is not positive, a carb
+figure with no source *or* no version, a dish outside `data/dishes.csv`, a `carbs_per_100g` above 100,
+component weights that do not add up to the recorded plate total, one photo filename claimed by two
+meals, a photo missing from the folder.
+
+**Warnings** (exit 0) mean a human should look: implausible, not impossible. A plate over 1.5 kg, a
+single component over 1 kg, `carbs_per_100g` above 95, a meal deriving over 250 g of carbohydrate, a
+camera height outside 20–80 cm, a synthetic composition source, a component name repeated in one meal,
+and a plate total left unrecorded. Warnings never fail the run — a validator that blocks on suspicion
+teaches people to bypass it.
+
+**Deliberately neither:** a `photo_quality` other than `good`. The protocol says keep the bad photos,
+so flagging them would push collectors toward retaking them and overstate the accuracy the model can
+expect. There is a test asserting this stays silent.
+
+Two details worth knowing. The plate-total cross-check is **opt-in**: the recorded components are the
+carb-bearing ones, so a plate holding unweighed broth or meat legitimately outweighs their sum — leave
+`plate_total_g` blank there and take the warning. And photo existence is matched against a directory
+**listing** with an exact string compare, not `Path.exists()`, because `exists()` is case-insensitive
+on Windows and case-sensitive on Linux; a case-only difference gets its own error rather than passing
+locally and failing in CI.
+
+It cannot check whether the weights are **true**. A clean report means internally consistent and
+schema-conformant, nothing more.
 
 ## Ground truth format
 
@@ -129,7 +170,15 @@ Everything below was decided by an engineer so the code could run. None of it is
 | 14 | Weighing **before plating** as the ground-truth method | dietitian |
 | 15 | A fixed reference object in frame as the scale source | engineer (testable) |
 | 16 | Every acceptance threshold in the report's final table is **unset** | clinician |
+| 17 | Plate-total tolerance: the larger of **5 g** and **2 %** of the component sum | protocol owner |
+| 18 | A plate over **1.5 kg**, or one component over **1 kg**, is implausible | dietitian |
+| 19 | A single meal over **250 g** of carbohydrate is implausible | dietitian + clinician |
+| 20 | `carbs_per_100g` above **95** is suspicious (above 100 is an error) | dietitian |
+| 21 | Camera height outside **20–80 cm** is implausible | usability |
+| 22 | The plate-total check is valid only against **as-served** weights, and only when every component on the plate has a row | dietitian |
+| 23 | A blank `component_name` is an error — a weighed row that does not say what was weighed cannot be audited | dietitian |
+| 24 | Implausible values **warn** rather than block, so the run still completes | protocol owner |
 
-Rows 9–11 and 14 are the dietitian's; 1–3 and 16 are the clinician's. Until rows 1 and 16 are
-answered, this harness can say what a predictor's error **is**, but nothing about whether it is
-**acceptable**.
+Rows 9–11, 14 and 18–23 are the dietitian's; 1–3 and 16 are the clinician's; 17 and 24 belong to
+whoever owns the collection protocol. Until rows 1 and 16 are answered, this harness can say what a
+predictor's error **is**, but nothing about whether it is **acceptable**.

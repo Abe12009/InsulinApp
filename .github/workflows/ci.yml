@@ -82,5 +82,9 @@ jobs:
       # rounding rule still agrees with it. An engine change that alters rounding
       # fails HERE as well as in the engine job, which is the point.
       - run: uv run pytest -q
+      # The bundled example file must pass its own validator. Exits non-zero on any error, so a
+      # schema change that breaks the example fails here rather than in someone's data collection.
+      # No --photos: this repository contains no images and must not start containing them.
+      - run: uv run python -m cv_eval.validate_ground_truth --ground-truth data/ground_truth.example.csv
       # CLI smoke on the synthetic example files. No model, no dataset, no photos.
       - run: uv run python -m cv_eval --ground-truth data/ground_truth.example.csv --predictions data/predictions.example.csv --out /tmp/report.md
