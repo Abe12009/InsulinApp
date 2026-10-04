@@ -49,11 +49,41 @@ export interface DoseInput {
 export interface DoseConfig {
   /** Duration of insulin action in minutes. Must be 180-300. */
   readonly iobDurationMinutes?: number | undefined;
-  /** Decides how much of the correction component IOB cancels out. */
+  /**
+   * Which dose component IOB is allowed to reduce. Defaults to `'correction-only'`.
+   *
+   * THE most consequential clinical choice in this engine; see "IOB policy" in README.md for both
+   * policies worked through on the same numbers, and `IobPolicy` below for the semantics.
+   */
+  readonly iobPolicy?: IobPolicy | undefined;
+  /**
+   * Decides how much of the correction component IOB cancels out.
+   *
+   * IGNORED when `iobPolicy` is `'reduce-total'` - see `IobPolicy`.
+   */
   readonly iobSubtractionPolicy?: IobSubtractionPolicy | undefined;
   /** Computes units still active at `now`. */
   readonly iobModel?: IobModel | undefined;
 }
+
+/**
+ * Which dose component insulin-on-board may reduce.
+ *
+ * - `'correction-only'` (DEFAULT, unchanged behaviour): IOB cancels the correction component only,
+ *   floored at zero, and never touches the food bolus. Below target the correction is already 0, so
+ *   IOB has no effect at all and the full food bolus stands - flagged by `BELOW_TARGET_WITH_IOB` but
+ *   not changed.
+ * - `'reduce-total'` (ALTERNATIVE, not default): the correction is taken SIGNED, so below target it is
+ *   negative, IOB is subtracted without clamping, and the resulting total is floored at zero. A low
+ *   glucose and insulin already on board therefore both reduce the meal dose, potentially to nothing.
+ *
+ * Note `'reduce-total'` also changes behaviour ABOVE target: whenever IOB exceeds the correction the
+ * remainder eats into the food bolus. It is not a below-target-only switch, which is why it is named
+ * for the component it reduces.
+ *
+ * Neither is clinically validated. Which one is right is assumption 16 in README.md.
+ */
+export type IobPolicy = 'correction-only' | 'reduce-total';
 
 export type IobModel = (
   events: readonly InsulinEvent[],
@@ -106,8 +136,16 @@ export interface Breakdown {
   readonly correctionAfterIobUnits: number;
   /** correctionBolusUnits - correctionAfterIobUnits. Never negative. */
   readonly iobSubtractedUnits: number;
-  /** food + correctionAfterIob, before activity reduction. */
+  /** food + correctionAfterIob, before activity reduction. Floored at zero under `'reduce-total'`. */
   readonly subtotalUnits: number;
+  /**
+   * How many units the zero floor removed. Present ONLY under `iobPolicy: 'reduce-total'`, where the
+   * floor is applied to the total rather than to the correction, so `subtotalUnits` can differ from
+   * `foodBolusUnits + correctionAfterIobUnits` and the difference has to be auditable.
+   *
+   * Absent under the default policy, so the default breakdown is unchanged.
+   */
+  readonly belowZeroFloorUnits?: number;
   readonly activityReductionPercent: number;
   readonly activityReductionUnits: number;
   /** The final dose before pen rounding. The 15 U soft cap is evaluated against THIS. */

@@ -55,6 +55,16 @@ total          = subtotal - subtotal * (activityReductionPercent / 100)
 dose           = roundToIncrement(total, penIncrement)     <- exact ties round DOWN
 ```
 
+Under the alternative `iobPolicy: 'reduce-total'` the two marked lines change, and nothing else
+does:
+
+```
+correctionBolus = (currentGlucose - targetGlucose) / isf   ALWAYS - signed, negative below target
+
+correction'    = correctionBolus - iob                     <- no clamp here
+subtotal       = max(0, foodBolus + correction')           <- the floor moves to the TOTAL
+```
+
 ### IOB curve
 
 The default `bilinearIob` is two straight segments: shallow decay while insulin is still
@@ -85,6 +95,68 @@ more conservative of the two for correction dosing.
 
 `linearIob` remains exported and tested. Use it with
 `calculateDose(input, { iobModel: linearIob })`, or supply any other `IobModel`.
+
+## IOB policy - two candidates, for a clinician to choose between
+
+`config.iobPolicy` selects **which dose component insulin-on-board is allowed to reduce**. This is
+the most consequential clinical choice in the engine, and the two options can differ by the entire
+meal dose.
+
+| | `'correction-only'` (**default**) | `'reduce-total'` (alternative) |
+|---|---|---|
+| correction below target | clamped to 0 | **signed**, so negative |
+| IOB subtraction | `max(0, correction - iob)` | `correction - iob`, unclamped |
+| zero floor applied to | the correction component | **the total** |
+| can IOB reduce the food bolus? | never | **yes**, whenever IOB exceeds the correction |
+
+### The worked example, both policies on the same numbers
+
+60 g of carbohydrate, ICR 15, glucose **75**, target 110, ISF 50, **4 U** still active, 0.5 U pen.
+Every figure below is asserted in `R14` rather than calculated by hand here:
+
+| | `'correction-only'` (default) | `'reduce-total'` |
+|---|---|---|
+| food bolus | 4.00 U | 4.00 U |
+| correction | 0 (clamped) | **-0.70 U** |
+| IOB | 4.00 U | 4.00 U |
+| correction after IOB | `max(0, 0 - 4)` = 0 | **-4.70 U** |
+| subtotal | 4.00 U | `max(0, 4.00 - 4.70)` = **0 U** |
+| floor removed | - | 0.70 U |
+| **dose** | **4.0 U** | **0.0 U** |
+| warning | `BELOW_TARGET_WITH_IOB` | `BELOW_TARGET_WITH_IOB` |
+
+**Neither answer is safe by default, which is the whole problem.** The default gives a full meal
+dose to someone at 75 mg/dL with 4 U of insulin still working - a plausible route into
+hypoglycaemia. The alternative gives **nothing at all for a 60 g meal** - and if the user eats it
+anyway, which they presumably will, that is a plausible route into hyperglycaemia. A clinician has
+to pick, and may well want a third behaviour that neither of these implements.
+
+### It is not a below-target-only switch
+
+Worth stating plainly because the name could mislead. At glucose **120** (above target), target 110,
+ISF 50, 4 U active, 60 g at ICR 15:
+
+- correction is +0.20 U; `'correction-only'` gives `max(0, 0.2 - 4)` = 0, so the dose is the food
+  bolus alone, **4.0 U**
+- `'reduce-total'` gives `0.2 - 4` = -3.80 U, so the subtotal is `4.00 - 3.80` = 0.20 U and the dose
+  rounds to **0.0 U**
+
+So `'reduce-total'` lets leftover IOB eat into the **food** bolus above target too. That is why the
+option is named for the component it reduces rather than for the glucose range.
+
+### Using it, and what it ignores
+
+```ts
+calculateDose(input, { iobPolicy: 'reduce-total' });
+```
+
+`config.iobSubtractionPolicy` is **ignored** under `'reduce-total'`. The default subtraction
+function clamps at zero internally, so honouring it would silently disable the policy; composing
+the two knobs would multiply the state space for no benefit. Asserted in `R14`.
+
+Under `'reduce-total'` the breakdown gains `belowZeroFloorUnits`, the units the floor removed, so
+`foodBolus + correctionAfterIob + belowZeroFloorUnits == subtotal` still holds and the UI can show
+its work. The field is **absent** under the default policy, so the default result is unchanged.
 
 ## Gate order
 
@@ -271,6 +343,17 @@ Every one of these is a placeholder chosen by an engineer. None is clinically va
     the breakdown.
 15. **mg/dL only.** No mmol/L path, so no unit-confusion guard (a real and dangerous failure
     mode in a mixed-unit market).
+16. **Which IOB policy is correct** - see "IOB policy" above. `'correction-only'` ships as the
+    default and gives a full meal dose at 75 mg/dL with 4 U active; `'reduce-total'` exists,
+    is tested, and gives 0 U for the same 60 g meal. **An engineer chose which one is the
+    default, and that choice is the single largest unreviewed clinical decision in this
+    package.** Sub-questions a clinician should answer rather than inherit:
+    - Should a low glucose reduce a meal dose at all, or only delay it?
+    - Should IOB ever reduce the **food** bolus, which `'reduce-total'` allows above target too?
+    - Is flooring at zero right, or should the engine refuse rather than suggest 0 U for a meal
+      the user is about to eat?
+    - Is a partial reduction - some fraction of the IOB surplus - the answer neither option
+      implements?
 
 ## Tests
 

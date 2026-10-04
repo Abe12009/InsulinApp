@@ -62,6 +62,12 @@ Suite files: `test/calculate.test.ts` (table-driven, `R*`) and `test/properties.
 | **SR-17** | `BELOW_TARGET_WITH_IOB` warns when glucose is below target with insulin still active, **without changing the dose** | `R12 > warns on the 75 / 110 / 4 U / 60 g case without changing the dose`; `P9 a warning never changes the dose number` |
 | **SR-17a** | The warning fires on exactly that condition and nothing else | `R12 > warning state for below target with no IOB` / `at target with IOB` / `above target with IOB` / `below target with fully decayed IOB` / `below target with partially decayed IOB` |
 | **SR-17b** | `warnings` is present and empty when there is nothing to flag | `R10 > reports every intermediate value` (asserts `warnings: []`) |
+| **SR-18** | An **alternative** IOB policy exists, `iobPolicy: 'reduce-total'`, under which the signed correction and IOB reduce the whole dose, floored at zero. **Not the default** | `R14 > the 75 / 110 / 4 U / 60 g case: 4.0 U by default, 0 U under reduce-total` |
+| **SR-18a** | The default `'correction-only'` is unchanged by its existence - same dose, and the breakdown does not even gain the new field | `R14 > the default policy emits no floor field at all, so its breakdown shape is unchanged`; the whole pre-existing suite still passes untouched |
+| **SR-18b** | `'reduce-total'` never recommends MORE than the default, and never a negative dose | `P10 reduce-total never recommends more than the default policy`; `P11 reduce-total never returns a negative dose either` |
+| **SR-18c** | Under `'reduce-total'` the breakdown still adds up: food + correctionAfterIob + belowZeroFloorUnits == subtotal | `R14 > reports the signed correction and the floor it applied` |
+| **SR-18d** | `'reduce-total'` changes nothing upstream of the formula block: the hypo lockout, the refusals and the gate order are untouched | `R14 > a hypo still locks out under reduce-total - the gate order is unchanged`; `R14 > is still deterministic and still refuses bad input`; `P10` asserts the result KIND is identical under both policies |
+| **SR-18e** | `config.iobSubtractionPolicy` is ignored under `'reduce-total'`, by specification rather than by accident | `R14 > ignores iobSubtractionPolicy, because the default one would clamp this policy away` |
 
 ## Differential check against an independent implementation
 
@@ -72,8 +78,15 @@ differential` generates 5,125 cases (every boundary named in this document plus 
 inputs), computes the reference answer for each, and asserts the TypeScript engine agrees on the
 outcome kind, the reason code, the dose and every breakdown field to within 1e-12.
 
+The harness covers **both** IOB policies: a third of the random cases and 16 of the boundary cases
+set `iobPolicy: 'reduce-total'`, and the optional `belowZeroFloorUnits` field is compared for
+presence as well as value, so emitting it under the wrong policy is a disagreement.
+
 The harness has itself been mutation-tested: changing the reference's soft cap from 15 to 16 U
-produces 10 disagreements, and flipping its tie-rounding from down to up produces 9. A green run
+produces 10 disagreements, and flipping its tie-rounding from down to up produces 9. The
+`'reduce-total'` branch was mutation-tested the same way: clamping the correction instead of the
+total produces **2188** disagreements, dropping the signed correction below target produces
+**273**, and omitting `belowZeroFloorUnits` produces **431**. A green run
 therefore means something.
 
 **What it cannot prove.** The same author wrote the README and the TypeScript, so this is a second

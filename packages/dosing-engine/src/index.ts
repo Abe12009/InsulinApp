@@ -185,20 +185,34 @@ export function calculateDose(input: DoseInput, config: DoseConfig = {}): DoseRe
   const foodBolusUnits = input.carbsGrams / input.icr;
 
   const glucoseAboveTarget = input.currentGlucose > input.targetGlucose;
-  const correctionBolusUnits = glucoseAboveTarget
-    ? (input.currentGlucose - input.targetGlucose) / input.isf
-    : 0;
+  const iobPolicy = config.iobPolicy ?? 'correction-only';
+  const reduceTotal = iobPolicy === 'reduce-total';
+
+  // Under 'reduce-total' the correction is SIGNED, so a glucose below target contributes a negative
+  // that reduces the meal dose. Under the default it is clamped to 0 below target, which is why IOB
+  // has no effect there and the full food bolus stands.
+  const correctionBolusUnits =
+    glucoseAboveTarget || reduceTotal
+      ? (input.currentGlucose - input.targetGlucose) / input.isf
+      : 0;
 
   const iobModel = config.iobModel ?? bilinearIob;
-  const iobSubtractionPolicy = config.iobSubtractionPolicy ?? subtractIobFromCorrectionOnly;
   const iobUnits = iobModel(input.activeInsulinEvents, input.now, iobDurationMinutes);
-  // Math.max also guards against a swapped-in policy returning a negative.
-  const correctionAfterIobUnits = Math.max(
-    0,
-    iobSubtractionPolicy(correctionBolusUnits, iobUnits),
-  );
 
-  const subtotalUnits = foodBolusUnits + correctionAfterIobUnits;
+  let correctionAfterIobUnits: number;
+  if (reduceTotal) {
+    // No clamp here: the floor moves to the total below. `iobSubtractionPolicy` is deliberately not
+    // consulted - the default one clamps at zero internally, which would defeat this policy
+    // entirely, and composing the two knobs would multiply the state space for no benefit.
+    correctionAfterIobUnits = correctionBolusUnits - iobUnits;
+  } else {
+    const iobSubtractionPolicy = config.iobSubtractionPolicy ?? subtractIobFromCorrectionOnly;
+    // Math.max also guards against a swapped-in policy returning a negative.
+    correctionAfterIobUnits = Math.max(0, iobSubtractionPolicy(correctionBolusUnits, iobUnits));
+  }
+
+  const uncappedSubtotalUnits = foodBolusUnits + correctionAfterIobUnits;
+  const subtotalUnits = reduceTotal ? Math.max(0, uncappedSubtotalUnits) : uncappedSubtotalUnits;
   const activityReductionUnits = subtotalUnits * (activityReductionPercent / 100);
   const preRoundingTotalUnits = subtotalUnits - activityReductionUnits;
   const totalUnits = roundToIncrement(preRoundingTotalUnits, input.penIncrement);
@@ -218,6 +232,8 @@ export function calculateDose(input: DoseInput, config: DoseConfig = {}): DoseRe
     correctionAfterIobUnits,
     iobSubtractedUnits: correctionBolusUnits - correctionAfterIobUnits,
     subtotalUnits,
+    // Only under 'reduce-total', so the default breakdown keeps its exact shape.
+    ...(reduceTotal ? { belowZeroFloorUnits: subtotalUnits - uncappedSubtotalUnits } : {}),
     activityReductionPercent,
     activityReductionUnits,
     preRoundingTotalUnits,

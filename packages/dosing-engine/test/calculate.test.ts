@@ -652,3 +652,129 @@ describe('R13 device clock', () => {
     expect(result.kind === 'RECOMMENDATION' && result.breakdown.glucoseAgeMinutes).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// R14 the alternative IOB policy. NOT the default - see README "IOB policy".
+// ---------------------------------------------------------------------------
+
+describe('R14 iobPolicy reduce-total', () => {
+  /** The worked example from README and from R12, asserted under BOTH policies at once. */
+  const workedExample = input({
+    carbsGrams: 60,
+    icr: 15,
+    isf: 50,
+    currentGlucose: 75,
+    targetGlucose: 110,
+    activeInsulinEvents: [{ units: 4, startedAt: T0 }],
+    penIncrement: 0.5,
+  });
+
+  it('the 75 / 110 / 4 U / 60 g case: 4.0 U by default, 0 U under reduce-total', () => {
+    // The contrast IS the assertion. A clinician choosing between these policies is choosing
+    // between giving a full meal dose at 75 mg/dL with 4 U active, and giving nothing at all
+    // for a 60 g meal. Both are defensible and both can harm; see README assumption 16.
+    expect(dose(calculateDose(workedExample))).toBe(4);
+    expect(dose(calculateDose(workedExample, { iobPolicy: 'correction-only' }))).toBe(4);
+    expect(dose(calculateDose(workedExample, { iobPolicy: 'reduce-total' }))).toBe(0);
+  });
+
+  it('reports the signed correction and the floor it applied', () => {
+    const result = calculateDose(workedExample, { iobPolicy: 'reduce-total' });
+    expect(result.kind).toBe('RECOMMENDATION');
+    if (result.kind !== 'RECOMMENDATION') return;
+    const b = result.breakdown;
+    expect(b.foodBolusUnits).toBeCloseTo(4, 10);
+    // (75 - 110) / 50 = -0.7, where the default policy would report 0.
+    expect(b.correctionBolusUnits).toBeCloseTo(-0.7, 10);
+    expect(b.glucoseAboveTarget).toBe(false);
+    expect(b.correctionAfterIobUnits).toBeCloseTo(-4.7, 10);
+    expect(b.iobSubtractedUnits).toBeCloseTo(4, 10);
+    expect(b.subtotalUnits).toBe(0);
+    // 4.0 - 4.7 = -0.7, so the floor removed 0.7 U. Without this field the breakdown would not
+    // add up and the UI could not show its work.
+    expect(b.belowZeroFloorUnits).toBeCloseTo(0.7, 10);
+    expect(b.foodBolusUnits + b.correctionAfterIobUnits + (b.belowZeroFloorUnits ?? 0)).toBeCloseTo(
+      b.subtotalUnits,
+      10,
+    );
+  });
+
+  it('the default policy emits no floor field at all, so its breakdown shape is unchanged', () => {
+    const result = calculateDose(workedExample);
+    expect(result.kind).toBe('RECOMMENDATION');
+    if (result.kind !== 'RECOMMENDATION') return;
+    expect(result.breakdown).not.toHaveProperty('belowZeroFloorUnits');
+    expect(result.breakdown.correctionBolusUnits).toBe(0);
+  });
+
+  it('still warns below target, now alongside a changed number', () => {
+    const result = calculateDose(workedExample, { iobPolicy: 'reduce-total' });
+    expect(result.kind === 'RECOMMENDATION' && result.breakdown.warnings).toStrictEqual([
+      'BELOW_TARGET_WITH_IOB',
+    ]);
+  });
+
+  it.each<[string, Partial<DoseInput>, number, number]>([
+    // name, overrides, default dose, reduce-total dose
+    ['below target with no IOB at all', { activeInsulinEvents: [] }, 4, 3.5],
+    ['at target with IOB', { currentGlucose: 110 }, 4, 0],
+    [
+      'above target where IOB exceeds the correction, eating into the food bolus',
+      { currentGlucose: 120 },
+      4,
+      0,
+    ],
+    [
+      'above target where the correction exceeds IOB - both policies agree',
+      { currentGlucose: 300, activeInsulinEvents: [{ units: 1, startedAt: T0 }] },
+      7,
+      7,
+    ],
+    ['no IOB and above target - both policies agree', { currentGlucose: 300, activeInsulinEvents: [] }, 8, 8],
+  ])('%s', (_name, over, defaultDose, reduceTotalDose) => {
+    const i = { ...workedExample, ...over };
+    expect(dose(calculateDose(i))).toBe(defaultDose);
+    expect(dose(calculateDose(i, { iobPolicy: 'reduce-total' }))).toBe(reduceTotalDose);
+  });
+
+  it('a huge IOB floors the dose at zero rather than going negative', () => {
+    const result = calculateDose(
+      { ...workedExample, activeInsulinEvents: [{ units: 30, startedAt: T0 }] },
+      { iobPolicy: 'reduce-total' },
+    );
+    expect(dose(result)).toBe(0);
+    expect(result.kind === 'RECOMMENDATION' && result.breakdown.subtotalUnits).toBe(0);
+  });
+
+  it('ignores iobSubtractionPolicy, because the default one would clamp this policy away', () => {
+    // Specified rather than accidental: the default subtraction function clamps at zero
+    // internally, so honouring it here would silently disable reduce-total.
+    const ignored = calculateDose(workedExample, {
+      iobPolicy: 'reduce-total',
+      iobSubtractionPolicy: () => 99,
+    });
+    expect(dose(ignored)).toBe(0);
+    // ...while under the default policy that same function is honoured. Note the soft cap
+    // changes the result KIND rather than clamping the number: 4.0 + 99 = 103 U.
+    const honoured = calculateDose(workedExample, { iobSubtractionPolicy: () => 99 });
+    expect(honoured.kind).toBe('REQUIRES_HARD_CONFIRMATION');
+    expect(dose(honoured)).toBe(103);
+  });
+
+  it('is still deterministic and still refuses bad input', () => {
+    const i = { ...workedExample, isf: 0 };
+    expect(calculateDose(i, { iobPolicy: 'reduce-total' }).kind).toBe('REFUSED');
+    const a = calculateDose(workedExample, { iobPolicy: 'reduce-total' });
+    const b = calculateDose(workedExample, { iobPolicy: 'reduce-total' });
+    expect(a).toStrictEqual(b);
+  });
+
+  it('a hypo still locks out under reduce-total - the gate order is unchanged', () => {
+    const result = calculateDose(
+      { ...workedExample, currentGlucose: 65 },
+      { iobPolicy: 'reduce-total' },
+    );
+    expect(result.kind).toBe('LOCKOUT');
+    expect(result).not.toHaveProperty('doseUnits');
+  });
+});

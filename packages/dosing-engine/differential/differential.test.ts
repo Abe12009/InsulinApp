@@ -126,6 +126,21 @@ const compare = (index: number, testCase: Case): Disagreement[] => {
     const theirs = expectedBreakdown[field] as number;
     if (Math.abs(mine - theirs) > TOLERANCE) note(`breakdown.${field}`, theirs, mine);
   }
+  // Optional field, present only under iobPolicy 'reduce-total'. Checked for PRESENCE as well as
+  // value, so the engine emitting it under the default policy - or dropping it under the
+  // alternative - is a disagreement rather than something nobody notices.
+  const myFloor = actual.breakdown.belowZeroFloorUnits;
+  const theirFloor = expectedBreakdown['belowZeroFloorUnits'] as number | undefined;
+  if ((myFloor === undefined) !== (theirFloor === undefined)) {
+    note('breakdown.belowZeroFloorUnits (presence)', theirFloor, myFloor);
+  } else if (
+    myFloor !== undefined &&
+    theirFloor !== undefined &&
+    Math.abs(myFloor - theirFloor) > TOLERANCE
+  ) {
+    note('breakdown.belowZeroFloorUnits', theirFloor, myFloor);
+  }
+
   if (actual.breakdown.glucoseAboveTarget !== expectedBreakdown.glucoseAboveTarget) {
     note(
       'breakdown.glucoseAboveTarget',

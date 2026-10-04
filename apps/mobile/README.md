@@ -156,6 +156,61 @@ That is the whole of `tests/injectionLog.test.tsx`.
 Parameter edits **always insert a new version**. There is no update path, and an `UPDATE` would be
 refused by the trigger anyway.
 
+### Storage parity: the component under test is not the component that ships
+
+Tests run against **`node:sqlite`**; the app ships **`expo-sqlite`**. That driver sits in the path of
+the insulin-on-board calculation, so the gap matters
+(see [risk-matrix.md](../../docs/regulatory/risk-matrix.md) H-13 and
+[software-lifecycle.md](../../docs/regulatory/software-lifecycle.md) §4d).
+
+`tests/parityScenario.ts` holds the write -> correction -> IOB-read path as a **framework-free**
+function returning facts rather than calling `expect`, precisely so it can be pointed at either
+driver. `tests/storageParity.test.ts` runs it against `node:sqlite` in CI.
+
+**It cannot run against `expo-sqlite` in CI.** Three findings, each established by trying it rather
+than assumed:
+
+1. Under `jest-expo`, `expo-sqlite`'s JS layer imports fine - all 15 exports resolve - and then
+   `openDatabaseAsync` throws `TypeError: _ExpoSQLite.default.NativeDatabase is not a constructor`.
+   jest-expo stubs the native module, so no SQL can execute.
+2. **The package ships a Node build that is a deliberate no-op**, and this is the trap worth knowing
+   about. `expo-sqlite/web/SQLiteModule.node.ts` opens with *"expo-sqlite is not supported on server
+   runtime, this file contains a dummy implementation for the server runtime"*; its `execAsync` is an
+   empty function. Routing the scenario through it would produce a **green run against a database
+   that executed nothing**. Do not reach for it.
+3. The real web path needs `window`, a Worker and wa-sqlite wasm - and is a different SQLite build
+   from the one on iOS/Android anyway, so it would be partial parity at best.
+
+Closing this properly needs a device or emulator runner (Detox or Maestro plus an EAS build). Until
+then it is a **manual pre-release gate**, not automation.
+
+#### Running it manually on a device
+
+```ts
+// App.tsx - TEMPORARY, remove before committing
+import { openExpoDriver } from './src/db/expo';
+import { runParityScenario, summariseParity } from './tests/parityScenario';
+
+useEffect(() => {
+  void (async () => {
+    // Use a throwaway database name: the scenario migrates and writes.
+    console.log(summariseParity(await runParityScenario(await openExpoDriver('parity-check.db'))));
+  })();
+}, []);
+```
+
+```bash
+npx expo start            # then open on a physical device or emulator
+```
+
+Read the console. A pass prints `storage parity: N/N checks passed - OK`; a failure names each
+check with its expected and actual value, which is why the scenario returns facts instead of
+throwing on the first problem. Delete the database afterwards (`expo-sqlite`'s
+`deleteDatabaseAsync`) or the next run starts non-empty and the first check fails.
+
+**Expected outcome is unknown** - nobody has run this against `expo-sqlite` yet. A failure would be
+a genuine finding, not a broken test.
+
 ## Running
 
 ```bash
@@ -189,6 +244,9 @@ suite passing is not the same as having seen it run.
   "FOREIGN KEY constraint failed" rather than quietly storing a dangling link.
 - **`clock.now()` is the WALL clock**, not a projection. The monotonic reading travels separately in
   a `Stamp`; use `elapsedMsSince` rather than subtracting timestamps by hand.
+- **`expo-sqlite` cannot run under Jest**, and the Node build inside the package is an explicit
+  dummy whose `execAsync` does nothing - a test routed through it passes while executing no SQL.
+  See "Storage parity" above.
 - **New columns are applied by probing `PRAGMA table_info`**, not a version ladder: the original
   schema never set `user_version`, so a pre-existing database is indistinguishable from a fresh one
   by version alone. See `ADDED_COLUMNS` in `src/db/schema.ts`.

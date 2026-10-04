@@ -154,4 +154,36 @@ describe('properties', () => {
       }),
     );
   });
+
+  it('P10 reduce-total never recommends more than the default policy', () => {
+    // Provable rather than hopeful: afterIob_reduceTotal <= afterIob_default pointwise, because
+    // signedCorrection <= max(0, signedCorrection) and the default additionally clamps at zero.
+    // Everything downstream - the zero floor, the activity scaling, the rounding - is monotone.
+    fc.assert(
+      fc.property(anyInput, (i) => {
+        const base = calculateDose(i);
+        const reduced = calculateDose(i, { iobPolicy: 'reduce-total' });
+        // The policy must not change which gate fires: refusals and lockouts are upstream of it.
+        expect(reduced.kind).toBe(base.kind);
+        const a = doseOf(base);
+        const b = doseOf(reduced);
+        if (a === undefined || b === undefined) {
+          return;
+        }
+        expect(b).toBeLessThanOrEqual(a);
+      }),
+    );
+  });
+
+  it('P11 reduce-total never returns a negative dose either', () => {
+    fc.assert(
+      fc.property(anyInput, (i) => {
+        const result = calculateDose(i, { iobPolicy: 'reduce-total' });
+        const d = doseOf(result);
+        if (d !== undefined) {
+          expect(d).toBeGreaterThanOrEqual(0);
+        }
+      }),
+    );
+  });
 });

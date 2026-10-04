@@ -15,9 +15,9 @@
     "differential": "python differential/reference.py --out differential/cases.json && vitest run --config vitest.differential.config.ts"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "^5.0.3",
-    "fast-check": "^3.23.2",
-    "typescript": "^5.7.2",
-    "vitest": "^5.0.3"
+    "@vitest/coverage-v8": "5.0.3",
+    "fast-check": "3.23.2",
+    "typescript": "5.9.3",
+    "vitest": "5.0.3"
   }
 }

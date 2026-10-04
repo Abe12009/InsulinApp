@@ -165,14 +165,25 @@ def calculate_dose(inp: dict[str, Any], config: dict[str, Any] | None = None) ->
     # The formula block.
     food = inp["carbsGrams"] / inp["icr"]
     above_target = inp["currentGlucose"] > inp["targetGlucose"]
+
+    # README "IOB policy": under 'reduce-total' the correction is taken SIGNED always, IOB is
+    # subtracted with no clamp, and the zero floor moves from the correction to the total.
+    reduce_total = (config.get("iobPolicy") or "correction-only") == "reduce-total"
     correction = (
-        (inp["currentGlucose"] - inp["targetGlucose"]) / inp["isf"] if above_target else 0.0
+        (inp["currentGlucose"] - inp["targetGlucose"]) / inp["isf"]
+        if above_target or reduce_total
+        else 0.0
     )
 
     iob = bilinear_iob(events, inp["now"], duration)
-    correction_after_iob = max(0.0, correction - iob)
-
-    subtotal = food + correction_after_iob
+    if reduce_total:
+        correction_after_iob = correction - iob
+        uncapped_subtotal = food + correction_after_iob
+        subtotal = max(0.0, uncapped_subtotal)
+    else:
+        correction_after_iob = max(0.0, correction - iob)
+        uncapped_subtotal = food + correction_after_iob
+        subtotal = uncapped_subtotal
     activity_units = subtotal * (activity / 100)
     pre_rounding = subtotal - activity_units
     total = round_to_increment(pre_rounding, inp["penIncrement"])
@@ -181,7 +192,7 @@ def calculate_dose(inp: dict[str, Any], config: dict[str, Any] | None = None) ->
     if inp["currentGlucose"] < inp["targetGlucose"] and iob > 0:
         warnings.append("BELOW_TARGET_WITH_IOB")
 
-    breakdown = {
+    breakdown: dict[str, Any] = {
         "foodBolusUnits": food,
         "correctionBolusUnits": correction,
         "glucoseAboveTarget": above_target,
@@ -199,6 +210,8 @@ def calculate_dose(inp: dict[str, Any], config: dict[str, Any] | None = None) ->
         "glucoseAgeMinutes": age_minutes,
         "warnings": warnings,
     }
+    if reduce_total:
+        breakdown["belowZeroFloorUnits"] = subtotal - uncapped_subtotal
 
     # Gate 6: the cap is checked against the UNROUNDED dose.
     if pre_rounding > SOFT_CAP_UNITS:
@@ -343,6 +356,58 @@ def boundary_cases() -> list[dict[str, Any]]:
     return cases
 
 
+def iob_policy_cases() -> list[dict[str, Any]]:
+    """The 'reduce-total' policy at the boundaries that matter, mirroring R14."""
+    reduce_total = {"iobPolicy": "reduce-total"}
+    worked = {
+        "carbsGrams": 60,
+        "icr": 15,
+        "isf": 50,
+        "currentGlucose": 75,
+        "targetGlucose": 110,
+        "activeInsulinEvents": [{"units": 4, "startedAt": NOW}],
+        "penIncrement": 0.5,
+    }
+    cases = []
+    # The worked example, under BOTH policies, so a disagreement in either is caught.
+    cases.append(_case(_base(**worked)))
+    cases.append(_case(_base(**worked), reduce_total))
+    cases.append(_case(_base(**worked), {"iobPolicy": "correction-only"}))
+    # Below target with no IOB: the signed correction alone reduces the dose.
+    cases.append(_case(_base(**{**worked, "activeInsulinEvents": []}), reduce_total))
+    # Exactly at target.
+    cases.append(_case(_base(**{**worked, "currentGlucose": 110}), reduce_total))
+    # Above target, IOB exceeding the correction, so the food bolus is eaten into.
+    cases.append(_case(_base(**{**worked, "currentGlucose": 120}), reduce_total))
+    # Above target, correction exceeding IOB: both policies must agree here.
+    agree = {**worked, "currentGlucose": 300, "activeInsulinEvents": [{"units": 1, "startedAt": NOW}]}
+    cases.append(_case(_base(**agree)))
+    cases.append(_case(_base(**agree), reduce_total))
+    # A huge IOB: the floor must bite rather than going negative.
+    cases.append(
+        _case(_base(**{**worked, "activeInsulinEvents": [{"units": 30, "startedAt": NOW}]}), reduce_total)
+    )
+    # The gates stay upstream of the policy: a hypo still locks out, bad input still refuses.
+    cases.append(_case(_base(**{**worked, "currentGlucose": 65}), reduce_total))
+    cases.append(_case(_base(**{**worked, "isf": 0}), reduce_total))
+    cases.append(_case(_base(**{**worked, "carbsGrams": 600}), reduce_total))
+    # Combined with the other config knobs.
+    cases.append(
+        _case(_base(**worked), {"iobPolicy": "reduce-total", "iobDurationMinutes": 180})
+    )
+    cases.append(
+        _case(
+            _base(**{**worked, "activityReductionPercent": 50, "currentGlucose": 300}),
+            reduce_total,
+        )
+    )
+    # A dose large enough to trip the soft cap under both policies.
+    big = {**worked, "carbsGrams": 300, "icr": 10, "currentGlucose": 400, "activeInsulinEvents": []}
+    cases.append(_case(_base(**big)))
+    cases.append(_case(_base(**big), reduce_total))
+    return cases
+
+
 def random_cases(count: int, seed: int) -> list[dict[str, Any]]:
     rng = random.Random(seed)
     cases: list[dict[str, Any]] = []
@@ -366,11 +431,12 @@ def random_cases(count: int, seed: int) -> list[dict[str, Any]]:
             penIncrement=rng.choice([0.5, 1]),
             activityReductionPercent=rng.choice([None, 0, 10, 25, 50, 55]),
         )
-        config = (
-            {"iobDurationMinutes": rng.choice([180, 200, 240, 280, 300, 320])}
-            if rng.random() < 0.4
-            else None
-        )
+        config: dict[str, Any] | None = None
+        if rng.random() < 0.4:
+            config = {"iobDurationMinutes": rng.choice([180, 200, 240, 280, 300, 320])}
+        # A third of cases exercise the alternative policy, including alongside a custom duration.
+        if rng.random() < 0.33:
+            config = {**(config or {}), "iobPolicy": "reduce-total"}
         cases.append(_case(inp, config))
     return cases
 
@@ -403,7 +469,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=20261003)
     args = parser.parse_args()
 
-    boundaries = boundary_cases()
+    boundaries = boundary_cases() + iob_policy_cases()
     cases = boundaries + random_cases(args.count, args.seed)
     payload = {
         "generator": "differential/reference.py",

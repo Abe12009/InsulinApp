@@ -15,20 +15,20 @@
   "dependencies": {
     "@insuliscan/dosing-engine": "*",
     "@react-native-community/slider": "5.2.0",
-    "expo": "~57.0.26",
-    "expo-sqlite": "~57.0.3",
-    "expo-status-bar": "~3.0.8",
+    "expo": "57.0.26",
+    "expo-sqlite": "57.0.3",
+    "expo-status-bar": "3.0.9",
     "react": "19.3.0",
     "react-native": "0.86.3"
   },
   "devDependencies": {
-    "@testing-library/react-native": "^14.0.1",
-    "@types/jest": "^30.0.0",
-    "@types/react": "~19.3.0",
-    "eslint": "^9.0.0",
-    "eslint-config-expo": "~57.0.2",
-    "jest": "^30.0.0",
-    "jest-expo": "~57.0.5",
-    "typescript": "^5.7.2"
+    "@testing-library/react-native": "14.0.1",
+    "@types/jest": "30.0.0",
+    "@types/react": "19.3.0",
+    "eslint": "9.39.5",
+    "eslint-config-expo": "57.0.2",
+    "jest": "30.5.2",
+    "jest-expo": "57.0.5",
+    "typescript": "5.9.3"
   }
 }
