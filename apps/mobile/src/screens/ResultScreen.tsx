@@ -10,7 +10,14 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { DoseResult } from '@insuliscan/dosing-engine';
 
-import { BreakdownTable, Button, Notice, PrototypeBanner, colors } from '../components';
+import {
+  BreakdownTable,
+  Button,
+  Collapsible,
+  Notice,
+  PrototypeBanner,
+  colors,
+} from '../components';
 import { REFUSAL_COPY, WARNING_COPY } from '../copy';
 
 export interface ResultScreenProps {
@@ -62,7 +69,11 @@ const renderVariant = (
             <Text style={styles.doseUnit}>units</Text>
           </View>
           <Warnings result={result} />
-          <BreakdownTable breakdown={result.breakdown} />
+          {/* Collapsed by default so the dose is not competing with ten rows of arithmetic. The
+              arithmetic is one tap away and still complete - see SR-11. */}
+          <Collapsible heading="How this was worked out" testID="breakdown-toggle">
+            <BreakdownTable breakdown={result.breakdown} />
+          </Collapsible>
           <Button
             label="I injected a dose"
             onPress={actions.onLogInjection}
@@ -97,7 +108,11 @@ const renderVariant = (
             <Text style={styles.doseUnit}>units</Text>
           </View>
           <Warnings result={result} />
-          <BreakdownTable breakdown={result.breakdown} />
+          {/* OPEN by default here: the notice above tells the user to read the breakdown first, so
+              hiding it behind a tap would undercut the two-step confirmation. */}
+          <Collapsible heading="How this was worked out" defaultOpen testID="breakdown-toggle">
+            <BreakdownTable breakdown={result.breakdown} />
+          </Collapsible>
           <Button
             label="Review this large dose"
             onPress={actions.onHardConfirm}
@@ -190,7 +205,7 @@ const styles = StyleSheet.create({
   age: { textAlign: 'center', color: colors.muted, paddingTop: 12 },
   label: { textAlign: 'center', color: colors.muted, paddingTop: 16 },
   doseBox: { alignItems: 'center', paddingVertical: 8 },
-  dose: { fontSize: 72, fontWeight: '800', color: colors.ink },
+  dose: { fontSize: 88, fontWeight: '800', color: colors.ink, fontVariant: ['tabular-nums'] },
   doseUnit: { fontSize: 18, color: colors.muted },
   protocol: { paddingHorizontal: 16, gap: 8, paddingVertical: 8 },
   protocolStep: { fontSize: 16, color: colors.ink, lineHeight: 22 },

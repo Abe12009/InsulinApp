@@ -369,6 +369,9 @@ describe('end to end: a logged dose reduces the next correction', () => {
     await fireEvent.press(screen.getByTestId('confirm-carbs'));
     await waitFor(() => expect(screen.getByTestId('result-screen')).toBeOnTheScreen());
 
+    // The breakdown is collapsed by default on a recommendation; open it to read the IOB rows.
+    await fireEvent.press(screen.getByTestId('breakdown-toggle'));
+
     expect(screen.getByTestId('breakdown-iobUnits')).toHaveTextContent('2.60', { exact: false });
     expect(screen.getByTestId('breakdown-iobSubtractedUnits')).toHaveTextContent('2.60', {
       exact: false,

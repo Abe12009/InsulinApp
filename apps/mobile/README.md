@@ -247,6 +247,19 @@ suite passing is not the same as having seen it run.
 - **`expo-sqlite` cannot run under Jest**, and the Node build inside the package is an explicit
   dummy whose `execAsync` does nothing - a test routed through it passes while executing no SQL.
   See "Storage parity" above.
+- **Hermes has no `crypto`, no `Buffer`, no `process`.** Node has all three, so code using them bare
+  type-checks and passes every test, then crashes on a phone. This happened: `src/ids.ts` called
+  `crypto.getRandomValues` and crashed on "Save settings" with `ReferenceError: Property 'crypto'
+  doesn't exist`. `no-restricted-globals` in `eslint.config.js` now bans them bare; `globalThis.crypto`
+  with a fallback is still allowed, and `tests/hermes.test.ts` runs the flow with those globals deleted.
+- **A test must not `delete globalThis.expo`.** jest-expo lazily mocks `expo-modules-core` with a
+  factory that destructures `globalThis.expo`; removing the object makes the whole suite fail to load
+  with `Cannot read properties of undefined (reading 'EventEmitter')`. Replace individual keys instead.
+- **Do not run `npx expo install --check --fix` or apply expo-doctor's version advice casually.** Its
+  expected set pins `react@19.2.3` while the root resolves `19.3.0`, which installs a SECOND React
+  under `apps/mobile/node_modules/` and breaks every render test with
+  `Cannot read properties of null (reading 'useReducer')`. Aligning to the SDK set is a real upgrade
+  pass, not a flag.
 - **New columns are applied by probing `PRAGMA table_info`**, not a version ladder: the original
   schema never set `user_version`, so a pre-existing database is indistinguishable from a fresh one
   by version alone. See `ADDED_COLUMNS` in `src/db/schema.ts`.

@@ -16,6 +16,7 @@ import type { StoredStamp } from '../clock';
 import { LARGE_MEAL_CARBS_G } from '../thresholds';
 
 export type Step =
+  | 'home'
   | 'setup'
   | 'glucose'
   | 'glucoseEcho'
@@ -51,7 +52,9 @@ export interface FlowState {
 }
 
 export const initialState: FlowState = {
-  step: 'setup',
+  // Home is the entry point, but App redirects to 'setup' while no parameter set exists: you cannot
+  // be offered a dose before a clinician's numbers are stored.
+  step: 'home',
   glucoseMgdl: null,
   glucoseAgeMinutes: null,
   glucoseMeasured: null,
@@ -68,6 +71,8 @@ export const initialState: FlowState = {
 };
 
 export type FlowAction =
+  | { type: 'GO_HOME' }
+  | { type: 'START_CARB_ENTRY' }
   | { type: 'PARAMETERS_READY' }
   | { type: 'EDIT_PARAMETERS' }
   | { type: 'GLUCOSE_TYPED'; valueMgdl: number }
@@ -94,6 +99,17 @@ export type FlowAction =
 
 export const reduce = (state: FlowState, action: FlowAction): FlowState => {
   switch (action.type) {
+    case 'GO_HOME':
+      // Clears the in-flight reading and carbs, like RESET_READING: returning home abandons an
+      // attempt, and nothing from it may be carried into the next one.
+      return {
+        ...initialState,
+        step: 'home',
+      };
+
+    case 'START_CARB_ENTRY':
+      return { ...initialState, step: 'glucose' };
+
     case 'PARAMETERS_READY':
       return { ...state, step: 'glucose' };
 

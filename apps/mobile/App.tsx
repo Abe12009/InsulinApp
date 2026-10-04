@@ -22,7 +22,7 @@ import {
   readingIsStale,
 } from './src/clock';
 import type { Clock, Stamp } from './src/clock';
-import { Notice, Screen } from './src/components';
+import { ErrorBanner, Notice, Screen } from './src/components';
 import { ENGINE_VERSION, requestDose } from './src/engine';
 import { LARGE_MEAL_CARBS_G } from './src/thresholds';
 import { newId } from './src/ids';
@@ -59,12 +59,22 @@ import {
   LogEarlierInjectionScreen,
 } from './src/screens/confirmAndInject';
 import { ResultScreen } from './src/screens/ResultScreen';
+import { HomeScreen, type HistoryEntry } from './src/screens/home';
 
 export interface AppProps {
   /** Injected in tests; the real app opens expo-sqlite in `index.ts`'s render. */
   driver?: SqlDriver;
   clock?: Clock;
 }
+
+/** Elapsed ms -> a short human phrase. Pure: the caller supplies the elapsed time. */
+const formatWhen = (elapsedMs: number): string => {
+  const minutes = Math.max(0, Math.floor(elapsedMs / 60_000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours} h ${minutes % 60} min ago`;
+};
 
 export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
   const [state, dispatch] = useReducer(reduce, initialState);
@@ -73,8 +83,27 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
   const [clockWarning, setClockWarning] = useState(false);
   const [draftExpired, setDraftExpired] = useState(false);
   const [injections, setInjections] = useState<readonly LoggedInjection[]>([]);
+  const [writeError, setWriteError] = useState<string | null>(null);
   /** Guards against persisting the same calculation twice if the screen re-renders. */
   const persistedCalculation = useRef<string | null>(null);
+
+  /**
+   * Wraps every async handler. Before this existed there was no `catch` anywhere in the app and 11
+   * async handlers, so any storage failure was an unhandled promise rejection: a red box in Expo Go
+   * and a silent no-op in a release build. "Save settings did nothing and said nothing" was itself a
+   * defect, separate from the crash that caused it.
+   *
+   * It deliberately does NOT swallow: the message is surfaced to the user and re-logged.
+   */
+  const safely = (work: () => Promise<void>) => async () => {
+    try {
+      await work();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[InsuliScan] write failed', error);
+      setWriteError(message);
+    }
+  };
 
   useEffect(() => {
     if (!driver) return;
@@ -207,15 +236,46 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
       ? null
       : elapsedMsSince(state.glucoseMeasured, clock.stamp()) / 60_000;
 
-  switch (state.step) {
+  // Home is the initial step, but a dose cannot be offered before a clinician's numbers exist, so a
+  // first run renders the real settings screen instead. One redirect, not a duplicated screen.
+  const step: typeof state.step =
+    state.step === 'home' && parameterSet === null ? 'setup' : state.step;
+
+  switch (step) {
+    case 'home':
+      return (
+        <>
+          {writeError !== null && (
+            <ErrorBanner message={writeError} onDismiss={() => setWriteError(null)} />
+          )}
+          <HomeScreen
+            activeInsulinUnits={injections.reduce((sum, i) => sum + i.units, 0)}
+            history={injections.map(
+              (i): HistoryEntry => ({
+                id: i.id,
+                when: formatWhen(elapsedMsSince(i.injected, clock.stamp())),
+                units: i.units,
+                carbsGrams: null,
+                corrected: false,
+              }),
+            )}
+            onEnterCarbs={() => dispatch({ type: 'START_CARB_ENTRY' })}
+            onOpenSettings={() => dispatch({ type: 'EDIT_PARAMETERS' })}
+          />
+        </>
+      );
+
+
     case 'setup':
       return (
         <SetupScreen
           current={parameterSet}
-          onSave={async (values) => {
-            const saved = await saveParameterSet(driver, values, clock.now());
-            setParameterSet(saved);
-          }}
+          onSave={(values) =>
+            void safely(async () => {
+              const saved = await saveParameterSet(driver, values, clock.now());
+              setParameterSet(saved);
+            })()
+          }
           onContinue={() => dispatch({ type: 'PARAMETERS_READY' })}
         />
       );

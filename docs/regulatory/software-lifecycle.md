@@ -247,6 +247,13 @@ should say whether a manual gate is acceptable for a component in the path of a 
 
 ### What is missing
 
+- **No defect or anomaly log.** The first field-reported defect has now happened and has nowhere to
+  live except a commit message: `crypto.getRandomValues` in `apps/mobile/src/ids.ts` crashed on a
+  physical phone at the first database write while all 140 tests passed, because the Jest environment
+  (Node) provides a global the shipping runtime (Hermes) does not. It is fixed, with a regression test
+  and a lint rule, but there is still no record anyone could audit: no defect id, no severity, no link
+  from the defect to the risk analysis, no statement of which other hazards the same class could reach.
+  That record is what clause 9 asks for and it does not exist.
 - **No defect or anomaly log.** Several real bugs were found during development — a collapsed two-step
   confirmation that jumped straight to the injection screen, a three-valued-logic flaw that silently
   opened the erasure gate, a `now()`-versus-`clock_timestamp()` ordering fault, a wrong rounding claim in

@@ -5,7 +5,7 @@
  * These render the Result screen directly with a hand-built result, so each variant is
  * exercised in isolation. The end-to-end paths are in flow.test.tsx.
  */
-import { render, screen } from '@testing-library/react-native';
+import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import type { Breakdown, DoseResult } from '@insuliscan/dosing-engine';
 
@@ -52,9 +52,33 @@ describe('every union variant renders its own screen', () => {
     const view = await renderResult({ kind: 'RECOMMENDATION', doseUnits: 7, breakdown: breakdown() });
     expect(screen.getByTestId('variant-recommendation')).toBeOnTheScreen();
     expect(screen.getByTestId('dose-units')).toHaveTextContent('7.0', { exact: false });
-    expect(screen.getByTestId('breakdown')).toBeOnTheScreen();
     expect(screen.getByTestId('go-to-injection')).toBeOnTheScreen();
     expect(screen.getByTestId('prototype-banner')).toBeOnTheScreen();
+
+    // The breakdown is collapsed by default on a plain recommendation, so the dose is not competing
+    // with ten rows of arithmetic. The dose must be readable WITHOUT opening it.
+    expect(screen.queryByTestId('breakdown')).toBeNull();
+    expect(screen.getByTestId('breakdown-toggle')).toBeOnTheScreen();
+
+    // ...and one tap must still produce the complete breakdown. The arithmetic is hidden, not gone.
+    await fireEvent.press(screen.getByTestId('breakdown-toggle'));
+    expect(screen.getByTestId('breakdown')).toBeOnTheScreen();
+    expect(screen.getByTestId('breakdown-totalUnits')).toBeOnTheScreen();
+    await view.unmount();
+  });
+
+  it('a hard confirmation shows the breakdown OPEN, because its notice says to read it first', async () => {
+    const view = await renderResult({
+      kind: 'REQUIRES_HARD_CONFIRMATION',
+      reason: 'DOSE_EXCEEDS_SOFT_CAP',
+      softCapUnits: 15,
+      doseUnits: 18.5,
+      breakdown: breakdown({ totalUnits: 18.5 }),
+    });
+    // Collapsing it here would undercut the two-step confirmation: the cap notice tells the user to
+    // read the breakdown, so it must not be behind a tap.
+    expect(screen.getByTestId('breakdown')).toBeOnTheScreen();
+    expect(screen.getByTestId('breakdown-totalUnits')).toBeOnTheScreen();
     await view.unmount();
   });
 

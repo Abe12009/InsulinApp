@@ -10,7 +10,7 @@ import { useState } from 'react';
 import Slider from '@react-native-community/slider';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { BigEcho, Button, NumericField, Notice, Screen, colors } from '../components';
+import { BigEcho, Button, ExplainerCard, Notice, NumericField, Screen, colors } from '../components';
 import type { LoggedInjection, ParameterSet } from '../db/repo';
 import { elapsedMsSince, formatAge } from '../clock';
 import type { Stamp } from '../clock';
@@ -55,6 +55,18 @@ export const SetupScreen = ({ current, onSave, onContinue }: SetupScreenProps) =
             earlier versions are kept so past doses stay explainable.
           </Text>
         )}
+        {current === null && (
+          <ExplainerCard
+            testID="first-run-explainer"
+            heading="These three numbers come from your clinician."
+            body="The app does not work them out and cannot check them. If you are not sure what to enter, stop here and ask - a wrong number here makes every suggestion wrong."
+          />
+        )}
+        <ExplainerCard
+          testID="explain-icr"
+          heading="Carb ratio"
+          body="How many grams of carbohydrate one unit of insulin covers. A ratio of 10 means one unit per 10 g."
+        />
         <NumericField
           label="Carb ratio (ICR)"
           unit="g / U"
@@ -62,12 +74,22 @@ export const SetupScreen = ({ current, onSave, onContinue }: SetupScreenProps) =
           onChangeText={setIcr}
           testID="icr-input"
         />
+        <ExplainerCard
+          testID="explain-isf"
+          heading="Correction factor"
+          body="How far one unit of insulin is expected to lower your glucose, in mg/dL. Only used when you are above target."
+        />
         <NumericField
           label="Correction factor (ISF)"
           unit="mg/dL / U"
           value={isf}
           onChangeText={setIsf}
           testID="isf-input"
+        />
+        <ExplainerCard
+          testID="explain-target"
+          heading="Target glucose"
+          body="The glucose level a correction aims for. Readings at or below it get no correction at all."
         />
         <NumericField
           label="Target glucose"

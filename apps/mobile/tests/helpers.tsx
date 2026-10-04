@@ -2,7 +2,7 @@
  * Test helpers. The database is a real SQLite (node:sqlite) running the app's own schema and
  * triggers, so storage assertions prove something about the app rather than about a mock.
  */
-import { render } from '@testing-library/react-native';
+import { fireEvent, render } from '@testing-library/react-native';
 import type { RenderResult } from '@testing-library/react-native';
 
 import type { PenIncrement } from '@insuliscan/dosing-engine';
@@ -116,9 +116,32 @@ export const seedParameters = async (
   now = T0,
 ) => saveParameterSet(driver, { ...DEFAULT_PARAMETERS, ...overrides }, now);
 
-/** RNTL 14 renders asynchronously (React 19), so this must be awaited. */
-export const renderApp = (driver: SqlDriver, clock: Clock = fixedClock()): Promise<RenderResult> =>
+/**
+ * RNTL 14 renders asynchronously (React 19), so this must be awaited.
+ *
+ * The app now opens on a home screen. A test that seeded parameters lands there, so this steps
+ * through to the settings screen - exactly where every suite used to begin - and the existing
+ * `continue-to-glucose` tap then works unchanged. A first run with no stored parameters already
+ * renders settings, so the tap is skipped. The home screen itself is covered by tests/home.test.tsx.
+ */
+/**
+ * Renders without stepping anywhere, so a test can describe the screen the app actually opens on.
+ * Use `renderApp` for flow tests; use this for the home screen itself.
+ */
+export const renderAppRaw = (driver: SqlDriver, clock: Clock = fixedClock()): Promise<RenderResult> =>
   render(<AppFlow driver={driver} clock={clock} />);
+
+export const renderApp = async (
+  driver: SqlDriver,
+  clock: Clock = fixedClock(),
+): Promise<RenderResult> => {
+  const result = await render(<AppFlow driver={driver} clock={clock} />);
+  const openSettings = result.queryByTestId('open-settings');
+  if (openSettings !== null) {
+    fireEvent.press(openSettings);
+  }
+  return result;
+};
 
 type JsonNode = { children?: unknown } | string | null | undefined;
 
