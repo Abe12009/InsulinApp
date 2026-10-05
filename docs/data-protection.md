@@ -259,6 +259,22 @@ Nothing below is answerable by this repository. **Items 6, 7 and 13 are for a Mo
 
 ### Meal photographs (added for the CV planning phase — see [cv-plan.md](cv-plan.md) §4)
 
+> **STATUS CHANGE.** Items 16-21 below were hypothetical when written. A photo flow now exists in
+> code: `apps/mobile` captures a photograph and `apps/api` forwards it to a hosted vision model.
+> **They are therefore live questions, not planning ones.**
+>
+> What stands in for an answer, until a lawyer gives one:
+> - the endpoint refuses to run without `VISION_DEMO_ACK=own-photos-only`, restricting it to the
+>   developer's own test meals;
+> - EXIF and GPS are stripped twice, on the device before upload and on the server before forwarding;
+> - the photograph is never stored, by the app or the server, and only the estimate is logged;
+> - a SHA-256 prefix of the stripped bytes **is** logged, which item 11's question about hashes now
+>   applies to in practice.
+>
+> None of that answers item 17, the cross-border transfer question, which the text below calls the one
+> that decides whether this approach is viable at all. **No third party's photograph may go through
+> this flow until it is answered.**
+
 No photo has been captured or processed. These are the questions to close **before** any is.
 
 16. **Is a meal photograph health data under Art. 9 / Law 09-08 sensitive data in this context?**

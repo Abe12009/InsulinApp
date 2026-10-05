@@ -5,12 +5,20 @@ description = "InsuliScan AI backend - schema and migrations only. PROTOTYPE, sy
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.14",
+    # The repo's first web framework. Chosen for pydantic: strict validation of a third-party
+    # model's output is the core requirement of the vision endpoint, and declaring it beats
+    # hand-rolled isinstance checks at a safety boundary. See insuliscan_api/vision/contract.py.
+    "fastapi>=0.115",
+    "httpx>=0.28",
     "psycopg[binary]>=3.2",
+    # Required by FastAPI for the multipart upload the photo arrives as.
+    "python-multipart>=0.0.20",
     "sqlalchemy>=2.0.36",
+    "uvicorn>=0.34",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.3"]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24"]
 
 [build-system]
 requires = ["hatchling"]

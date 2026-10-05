@@ -6,11 +6,10 @@
  * `activeInsulinEvents`, which is the same figure the engine is given, so the screen cannot disagree
  * with the dose.
  *
- * "Scan meal" is NOT wired. It is rendered prominently because the design has to account for it, and
- * tapping it explains that the analyser does not exist rather than doing nothing. A button that
- * silently fails is a defect; one that explains itself is a placeholder.
+ * "Scan meal" now runs the photo path. It still cannot reach a dose: the estimate is advisory, the
+ * review screen carries no number forward, and the carbohydrate figure is typed on the existing
+ * keypad exactly as it was before a camera existed.
  */
-import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import {
@@ -38,6 +37,7 @@ export interface HistoryEntry {
 export interface HomeScreenProps {
   activeInsulinUnits: number;
   history: readonly HistoryEntry[];
+  onScanMeal: () => void;
   onEnterCarbs: () => void;
   onOpenSettings: () => void;
 }
@@ -45,11 +45,10 @@ export interface HomeScreenProps {
 export const HomeScreen = ({
   activeInsulinUnits,
   history,
+  onScanMeal,
   onEnterCarbs,
   onOpenSettings,
 }: HomeScreenProps) => {
-  const [scanExplained, setScanExplained] = useState(false);
-
   return (
     <ScrollView style={styles.screen} testID="home-screen">
       <PrototypeBanner />
@@ -70,20 +69,13 @@ export const HomeScreen = ({
         </Text>
       </Card>
 
-      <Button
-        label="Scan meal"
+      <Button label="Scan meal" tone="accent" testID="scan-meal" onPress={onScanMeal} />
+      <Notice
         tone="accent"
-        testID="scan-meal"
-        onPress={() => setScanExplained(true)}
+        testID="scan-is-a-guess"
+        title="A photo only suggests a number."
+        body="You check what it found and then type the carbohydrate yourself. The photo is not kept and never sets the dose on its own."
       />
-      {scanExplained && (
-        <Notice
-          tone="accent"
-          testID="scan-not-built"
-          title="The meal camera is not built yet."
-          body="Nothing analyses a photo in this prototype. Enter the carbohydrate grams yourself below - that is the only path that produces a dose suggestion."
-        />
-      )}
 
       <Button label="Enter carbs manually" testID="enter-carbs" onPress={onEnterCarbs} />
 

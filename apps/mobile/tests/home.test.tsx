@@ -59,18 +59,29 @@ describe('home screen', () => {
     return view;
   };
 
-  it('Scan meal explains that it is not built instead of doing nothing', async () => {
+  it('Scan meal is offered with a standing caveat, not a bare button', async () => {
     await openHome();
-    // The affordance exists, because the design has to account for it...
     expect(screen.getByTestId('scan-meal')).toBeOnTheScreen();
-    expect(screen.queryByTestId('scan-not-built')).toBeNull();
-
-    // ...and tapping it is honest about there being no analyser.
-    await fireEvent.press(screen.getByTestId('scan-meal'));
-    await waitFor(() => expect(screen.getByTestId('scan-not-built')).toBeOnTheScreen());
-    expect(screen.getByTestId('scan-not-built')).toHaveTextContent('not built yet', {
+    // The caveat is always on screen, not revealed by tapping: a photo only ever suggests a number.
+    expect(screen.getByTestId('scan-is-a-guess')).toHaveTextContent('type the carbohydrate yourself', {
       exact: false,
     });
+  });
+
+  it('Scan meal starts the photo path rather than doing nothing', async () => {
+    // The photo path itself is covered end to end in tests/photoFlow.test.tsx; here the only
+    // question is whether home actually invokes it.
+    await seedParameters(db.driver);
+    let captureCalls = 0;
+    await renderAppRaw(db.driver, {
+      capture: async () => {
+        captureCalls += 1;
+        return { kind: 'CANCELLED' } as const;
+      },
+    });
+    await waitFor(() => expect(screen.getByTestId('home-screen')).toBeOnTheScreen());
+    await fireEvent.press(screen.getByTestId('scan-meal'));
+    await waitFor(() => expect(captureCalls).toBe(1));
   });
 
   it('shows no active insulin and no history on a clean install', async () => {

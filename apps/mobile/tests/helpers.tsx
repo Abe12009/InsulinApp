@@ -8,6 +8,7 @@ import type { RenderResult } from '@testing-library/react-native';
 import type { PenIncrement } from '@insuliscan/dosing-engine';
 
 import { AppFlow } from '../App';
+import type { AppProps } from '../App';
 import type { Clock, Stamp } from '../src/clock';
 import { openNodeDriver } from '../src/db/node';
 import type { SqlDriver } from '../src/db/driver';
@@ -128,8 +129,11 @@ export const seedParameters = async (
  * Renders without stepping anywhere, so a test can describe the screen the app actually opens on.
  * Use `renderApp` for flow tests; use this for the home screen itself.
  */
-export const renderAppRaw = (driver: SqlDriver, clock: Clock = fixedClock()): Promise<RenderResult> =>
-  render(<AppFlow driver={driver} clock={clock} />);
+export const renderAppRaw = (
+  driver: SqlDriver,
+  overrides: Partial<AppProps> = {},
+  clock: Clock = fixedClock(),
+): Promise<RenderResult> => render(<AppFlow driver={driver} clock={clock} {...overrides} />);
 
 export const renderApp = async (
   driver: SqlDriver,

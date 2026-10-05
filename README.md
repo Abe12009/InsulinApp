@@ -38,7 +38,14 @@ docs/regulatory           intended use, hazard analysis, lifecycle gaps
 tools/cv-eval             CV evaluation harness (metrics only, no model)
 ```
 
-Nothing is sent anywhere: the app stores everything locally and makes no backend calls.
+**One thing now leaves the device.** If the photo flow is enabled, a meal photograph is sent to
+`apps/api`, which forwards it to a hosted vision model and returns a carbohydrate *estimate*. EXIF and
+GPS are stripped twice - on the device before upload, and again on the server before forwarding - the
+photo is never stored, and only the estimate is logged. Everything else is still local, and the
+endpoint refuses to run without `VISION_DEMO_ACK=own-photos-only`, because
+[docs/data-protection.md](docs/data-protection.md) items 16-18 are open questions for a lawyer. The
+estimate never reaches the dosing engine: the only carbohydrate figure that does is one the user
+typed.
 
 ## Build and test
 

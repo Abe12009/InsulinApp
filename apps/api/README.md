@@ -138,3 +138,53 @@ writes nothing. See [ADR 0005](../../docs/adr/0005-consent-views-and-erasure-rol
   deferred so that a schedule can be built one segment at a time.
 - **Client ids have no server default.** A client that forgets to generate one fails loudly
   rather than silently losing replay protection.
+
+## The vision endpoint
+
+`apps/api` was schema and migrations only until this was added. It is now also a FastAPI app with one
+endpoint.
+
+```bash
+export VISION_DEMO_ACK=own-photos-only          # required, see below
+export INSULISCAN_VISION_API_KEY=...            # server-side only, never reaches the app
+export INSULISCAN_VISION_ENDPOINT=https://...
+uv run uvicorn insuliscan_api.app:app --reload
+```
+
+```
+POST /v1/estimate-carbs   multipart: photo=<jpeg>, icr=<float>
+  200  ESTIMATE | LOW_CONFIDENCE | UNRECOGNIZED   (the union in vision/contract.py)
+  413  too large     415  not a readable JPEG     503  not configured / no demo acknowledgement
+GET  /health                                       what is configured, never what it is configured with
+```
+
+### What it will not do
+
+- **Store the photograph.** Read into memory, size-capped, stripped, forwarded, dropped. No file, no
+  row, no migration.
+- **Leak the key.** It is read in-process, travels in a header, and appears in no response and no log
+  line. Tested.
+- **Return an error for a model-side problem.** A timeout, a malformed body, a vendor outage and an
+  unreadable plate are all 200s carrying a union variant that routes the app to manual entry.
+
+### The demo acknowledgement
+
+Without `VISION_DEMO_ACK=own-photos-only` the endpoint returns 503. This sends a photograph to a third
+party while [docs/data-protection.md](../../docs/data-protection.md) items 16-18 are still open
+questions for a lawyer, so it is restricted to the developer's own test meals. It is not a security
+control — anyone who can set the variable can set it — it is a guard against forgetting, which is the
+realistic failure mode for a prototype that outlives its README.
+
+### Validation is deliberately rude
+
+`vision/contract.py` uses `extra='forbid'`, bounds every number, closes the reason enum, and requires
+the stated total to match the items. Any failure becomes `UNRECOGNIZED / MODEL_OUTPUT_INVALID`. A model
+can return anything; none of it may become a dose.
+
+`vision/exif.py` strips `APP1`-`APP15` and `COM` segments with a stdlib JPEG walker, keeping `APP0`
+(JFIF) and the image data. Malformed input is **refused, not repaired**: if the structure cannot be
+walked, the metadata cannot be shown to be gone. Pillow is the obvious alternative and a reviewer may
+prefer it.
+
+**`HttpVisionClient` has never been executed.** There is no key in this repository and no outbound call
+was made. Every assertion this project makes about the vision path is an assertion about a fake.

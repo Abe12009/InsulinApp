@@ -60,11 +60,22 @@ import {
 } from './src/screens/confirmAndInject';
 import { ResultScreen } from './src/screens/ResultScreen';
 import { HomeScreen, type HistoryEntry } from './src/screens/home';
+import { PhotoDeniedScreen } from './src/screens/photoDenied';
+import { ReviewScreen } from './src/screens/review';
+import { capturePhoto, type PhotoDeps, type PhotoOutcome } from './src/photo';
+import { requestEstimate, type EstimateResult } from './src/estimate';
 
 export interface AppProps {
   /** Injected in tests; the real app opens expo-sqlite in `index.ts`'s render. */
   driver?: SqlDriver;
   clock?: Clock;
+  /**
+   * Injected in tests. Both default to the real thing: `capturePhoto` talks to expo-image-picker,
+   * `requestEstimate` talks to the backend. Neither can run under Jest - the first is a native
+   * module and the second needs a server - which is precisely why they are parameters.
+   */
+  capture?: (deps?: PhotoDeps) => Promise<PhotoOutcome>;
+  estimate?: (args: { photoUri: string; icr: number }) => Promise<EstimateResult>;
 }
 
 /** Elapsed ms -> a short human phrase. Pure: the caller supplies the elapsed time. */
@@ -76,7 +87,12 @@ const formatWhen = (elapsedMs: number): string => {
   return `${hours} h ${minutes % 60} min ago`;
 };
 
-export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
+export const AppFlow = ({
+  driver,
+  clock = defaultClock,
+  capture = capturePhoto,
+  estimate = requestEstimate,
+}: AppProps) => {
   const [state, dispatch] = useReducer(reduce, initialState);
   const [parameterSet, setParameterSet] = useState<ParameterSet | null>(null);
   const [ready, setReady] = useState(false);
@@ -84,6 +100,8 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
   const [draftExpired, setDraftExpired] = useState(false);
   const [injections, setInjections] = useState<readonly LoggedInjection[]>([]);
   const [writeError, setWriteError] = useState<string | null>(null);
+  const [photoOutcome, setPhotoOutcome] = useState<PhotoOutcome | null>(null);
+  const [estimateResult, setEstimateResult] = useState<EstimateResult | null>(null);
   /** Guards against persisting the same calculation twice if the screen re-renders. */
   const persistedCalculation = useRef<string | null>(null);
 
@@ -214,6 +232,44 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
     await runCalculation(mealId);
   };
 
+  /**
+   * Camera -> strip -> estimate -> review. Every unhappy path ends somewhere the user can still get
+   * a dose: a refused permission goes to the denied screen (which offers manual entry), and every
+   * estimator outcome that is not an ESTIMATE goes straight to the carbs keypad.
+   *
+   * Nothing here sets `carbsUserConfirmed`. Only CONFIRM_CARBS does, which is why no photo can reach
+   * the engine (`SR-3`).
+   */
+  const runPhotoFlow = async () => {
+    dispatch({ type: 'START_PHOTO' });
+    const outcome = await capture();
+
+    if (outcome.kind === 'CANCELLED') {
+      dispatch({ type: 'GO_HOME' });
+      return;
+    }
+    if (outcome.kind !== 'PHOTO') {
+      setPhotoOutcome(outcome);
+      dispatch({ type: 'PHOTO_UNAVAILABLE' });
+      return;
+    }
+
+    const result = await estimate({
+      photoUri: outcome.uri,
+      icr: parameterSet?.icr ?? 0,
+    });
+
+    if (result.kind !== 'ESTIMATE') {
+      // LOW_CONFIDENCE, UNRECOGNIZED, a timeout, a 503, a malformed body: one destination.
+      setEstimateResult(null);
+      dispatch({ type: 'START_CARB_ENTRY' });
+      return;
+    }
+
+    setEstimateResult(result);
+    dispatch({ type: 'PHOTO_READY' });
+  };
+
   const refreshInjections = async () => {
     setInjections(
       await currentInjectionsInWindow(
@@ -259,12 +315,51 @@ export const AppFlow = ({ driver, clock = defaultClock }: AppProps) => {
                 corrected: false,
               }),
             )}
+            onScanMeal={() => void safely(runPhotoFlow)()}
             onEnterCarbs={() => dispatch({ type: 'START_CARB_ENTRY' })}
             onOpenSettings={() => dispatch({ type: 'EDIT_PARAMETERS' })}
           />
         </>
       );
 
+
+    case 'photoCapturing':
+      return (
+        <Screen title="Camera">
+          <Text testID="photo-capturing">Opening the camera…</Text>
+        </Screen>
+      );
+
+    case 'photoDenied':
+      return photoOutcome === null || photoOutcome.kind === 'PHOTO' || photoOutcome.kind === 'CANCELLED' ? (
+        <Screen title="Camera">
+          <Text testID="photo-capturing">Opening the camera…</Text>
+        </Screen>
+      ) : (
+        <PhotoDeniedScreen
+          outcome={photoOutcome}
+          onEnterManually={() => dispatch({ type: 'START_CARB_ENTRY' })}
+          onTryAgain={() => void safely(runPhotoFlow)()}
+          onBackHome={() => dispatch({ type: 'GO_HOME' })}
+        />
+      );
+
+    case 'photoReview':
+      return estimateResult === null || estimateResult.kind !== 'ESTIMATE' ? (
+        <Screen title="Camera">
+          <Text testID="photo-capturing">Opening the camera…</Text>
+        </Screen>
+      ) : (
+        <ReviewScreen
+          items={estimateResult.items}
+          total={estimateResult.total}
+          modelVersion={estimateResult.modelVersion}
+          icr={parameterSet?.icr ?? 0}
+          // Straight to the existing keypad, carrying NO number. The estimate stays on this screen.
+          onContinueToManualEntry={() => dispatch({ type: 'START_CARB_ENTRY' })}
+          onDiscard={() => dispatch({ type: 'GO_HOME' })}
+        />
+      );
 
     case 'setup':
       return (

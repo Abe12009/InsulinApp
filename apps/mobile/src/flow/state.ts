@@ -17,6 +17,11 @@ import { LARGE_MEAL_CARBS_G } from '../thresholds';
 
 export type Step =
   | 'home'
+  // The photo path. All three lead either to review or straight to manual carb entry; none of them
+  // can reach a dose, because only CONFIRM_CARBS sets carbsUserConfirmed.
+  | 'photoCapturing'
+  | 'photoReview'
+  | 'photoDenied'
   | 'setup'
   | 'glucose'
   | 'glucoseEcho'
@@ -73,6 +78,9 @@ export const initialState: FlowState = {
 export type FlowAction =
   | { type: 'GO_HOME' }
   | { type: 'START_CARB_ENTRY' }
+  | { type: 'START_PHOTO' }
+  | { type: 'PHOTO_READY' }
+  | { type: 'PHOTO_UNAVAILABLE' }
   | { type: 'PARAMETERS_READY' }
   | { type: 'EDIT_PARAMETERS' }
   | { type: 'GLUCOSE_TYPED'; valueMgdl: number }
@@ -109,6 +117,17 @@ export const reduce = (state: FlowState, action: FlowAction): FlowState => {
 
     case 'START_CARB_ENTRY':
       return { ...initialState, step: 'glucose' };
+
+    // The photo path resets exactly like START_CARB_ENTRY: a new attempt may not inherit a reading
+    // or a carb figure from an abandoned one.
+    case 'START_PHOTO':
+      return { ...initialState, step: 'photoCapturing' };
+
+    case 'PHOTO_READY':
+      return { ...state, step: 'photoReview' };
+
+    case 'PHOTO_UNAVAILABLE':
+      return { ...state, step: 'photoDenied' };
 
     case 'PARAMETERS_READY':
       return { ...state, step: 'glucose' };

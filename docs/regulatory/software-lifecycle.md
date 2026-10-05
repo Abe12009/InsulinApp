@@ -124,6 +124,9 @@ of this table considerably.
 | `react` | `19.3.0` | UI component model |
 | `react-native` | `0.86.3` | Native UI bridge (pinned by a root `overrides` entry) |
 | `expo-sqlite` | `57.0.3` | On-device clinical record storage |
+| `expo-image-picker` | `17.0.11` | Camera capture and permissions |
+| `expo-image-manipulator` | `14.0.8` | On-device re-encode, which is what strips EXIF/GPS |
+| `expo-constants` | `57.0.20` | Reads `apiBaseUrl` from app config |
 | `expo-status-bar` | `3.0.9` | Status bar appearance (declared `~3.0.8`; the lock resolved 3.0.9) |
 | `@react-native-community/slider` | `5.2.0` | Input control |
 | `@insuliscan/dosing-engine` | workspace | **First-party, not SOUP.** Listed so the boundary is explicit |
@@ -136,6 +139,12 @@ of this table considerably.
 | `sqlalchemy` | `2.1.1` | Schema definition (floor `>=2.0.36`) |
 | `alembic` | `1.20.0` | Migrations (floor `>=1.14`) |
 | `psycopg[binary]` | `3.3.6` | Database driver (floor `>=3.2`) |
+| `fastapi` | `0.142.2` | **The repo's first web framework.** Chosen for pydantic: strict validation of a third-party model's output is a safety boundary, and declaring it beats hand-rolled checks |
+| `starlette` | `1.7.0` | ASGI layer under FastAPI |
+| `pydantic` | `2.13.5` | The vision contract. Load-bearing for safety, not convenience |
+| `uvicorn` | `0.54.0` | ASGI server |
+| `httpx` | `0.28.1` | Outbound vision call, and FastAPI's TestClient |
+| `python-multipart` | `0.0.32` | Parses the photo upload |
 
 ### 4c. Build and test tooling only
 

@@ -3,17 +3,36 @@
 > **PROTOTYPE — NOT FOR REAL DOSING.** Every result screen carries that banner, and it means it.
 > Synthetic data only. See the [repository README](../../README.md).
 
-The first thing a person actually touches. No camera, no CV, no BLE, no backend calls, no
-accounts — everything stays on the device.
+The first thing a person actually touches. No BLE, no accounts. Everything stays on the device
+**except** a meal photograph, if the photo flow is enabled: that goes to `apps/api` for a
+carbohydrate estimate and is never stored. See "The photo flow" below.
 
 ## The one rule
 
-**This app contains no dose arithmetic.** Not a formula, not a threshold, not a rounding step.
-`src/engine.ts` maps stored rows into a `DoseInput`, calls `calculateDose`, and hands the result
-back unchanged. Every number comes from `@insuliscan/dosing-engine`, which is covered to 100%
-branches and traced to tests in [docs/traceability.md](../../docs/traceability.md).
+**No dose this app shows is calculated by this app.** `src/engine.ts` maps stored rows into a
+`DoseInput`, calls `calculateDose`, and hands the result back unchanged. Every dose number comes from
+`@insuliscan/dosing-engine`, which is covered to 100% branches and traced to tests in
+[docs/traceability.md](../../docs/traceability.md).
 
 If a dose looks wrong, there is exactly one place to look — and it is not here.
+
+### The one bounded exception, added with the photo flow
+
+`src/illustrative.ts` divides a carbohydrate range by the user's carb ratio, to show what an
+estimate's *uncertainty* costs in insulin ("about 7.5 to 14.5 U at your ratio"). That is the only
+arithmetic in this app that touches units, and cv-plan §2 rule 4 asks for it because a 70 g band is
+abstract while a 7 U band is a judgement a person can actually make.
+
+Four things keep it from being a dose, and all four are tested:
+
+1. **It is not rounded to a pen increment**, so the figure visibly is not dialable. This is the
+   important one.
+2. No correction, no IOB, no cap, no gate — it is one division.
+3. Its output feeds nothing: no state, no storage, no engine input.
+4. It is labelled as an illustration at every call site, and the screen says "It is not a dose".
+
+If a change wants to round it, add to it, or store it, that change has turned it into a second dose
+calculator. Don't.
 
 ## The flow
 
@@ -156,7 +175,44 @@ That is the whole of `tests/injectionLog.test.tsx`.
 Parameter edits **always insert a new version**. There is no update path, and an `UPDATE` would be
 refused by the trigger anyway.
 
-### Storage parity: the component under test is not the component that ships
+### The photo flow
+
+`Scan meal` → camera → on-device EXIF strip → `POST /v1/estimate-carbs` → review → **the existing
+carbs keypad**. Every arrow after the estimate is advisory; the carbohydrate figure that reaches the
+engine is still one the user typed, under `SR-3`.
+
+```
+Scan meal ─ permission denied ─→ PhotoDeniedScreen ─→ manual entry
+          ─ cancelled ─────────→ home
+          ─ photo ─→ estimate ─┬─ ESTIMATE ────────→ ReviewScreen ─→ carbs keypad (EMPTY)
+                               └─ anything else ───→ carbs keypad (EMPTY)
+```
+
+"Anything else" is every non-estimate outcome, deliberately collapsed into one destination:
+LOW_CONFIDENCE, UNRECOGNIZED, a timeout, an offline phone, a 413/415/503, a body that fails the
+contract. There is no error dialog and no retry loop, because the user's next step is the same for all
+of them and it is the step that always worked.
+
+**The review screen is friction on purpose** (cv-plan §2): ranges are the headline and the central
+value is demoted, every item needs its own tap with no accept-all, the uncertainty is shown in units,
+the blind spots a photo has are named as prompts, and the screen produces **no number** — it hands off
+to the keypad with an empty field. `tests/review.test.tsx` pins each of those so a later
+"simplification" fails there rather than shipping.
+
+**Privacy.** EXIF and GPS are stripped twice: here by re-encoding through `expo-image-manipulator`
+before upload, and again on the server. A failed strip is treated as `UNAVAILABLE` and the photo is
+**not** sent — that is the one outcome `src/photo.ts` exists to prevent. The photo is never stored, by
+the app or the server.
+
+**Configuration.** `apiBaseUrl` in `app.json`'s `extra` block. Empty means no backend, which is the
+normal state of this prototype and is not an error: the client returns `NOT_CONFIGURED` and the app
+uses manual entry.
+
+**Unverified by any test here:** the real camera, the real permission dialogs, that
+`expo-image-manipulator` actually drops EXIF from a real photo, and any real model call. Both native
+modules are mocked under Jest. See the session notes.
+
+## Storage parity: the component under test is not the component that ships
 
 Tests run against **`node:sqlite`**; the app ships **`expo-sqlite`**. That driver sits in the path of
 the insulin-on-board calculation, so the gap matters
