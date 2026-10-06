@@ -5,6 +5,9 @@ dist/
 .DS_Store
 .env
 .env.*
+# ...but the EXAMPLE is meant to be committed: it documents the variable names and holds no secret.
+# Without this negation `.env.*` hides it, and the next person has nothing to copy from.
+!.env.example
 
 # Python / apps/api
 .venv/

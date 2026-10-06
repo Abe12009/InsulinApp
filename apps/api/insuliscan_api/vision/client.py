@@ -4,10 +4,14 @@ Two implementations are expected: `HttpVisionClient` here, and a fake in the tes
 receives one by dependency injection and cannot tell them apart, which is what makes every contract
 variant testable without a network, a key, or a bill.
 
-**The real client in this file has never been executed.** There is no API key in this repository and
-none was used. It is written to be correct and is wired into the app, but every assertion this project
-makes about the vision path is an assertion about the FAKE. A reviewer should treat
-`HttpVisionClient` as unverified code - see "what I could not verify" in the session notes.
+**The real client in this file has never been executed.** A key may now exist in `apps/api/.env`
+(gitignored, never committed), but no outbound call has been made from this repository. It is written
+to be correct and is wired into the app, and every assertion this project makes about the vision path
+is still an assertion about the FAKE. A reviewer should treat `HttpVisionClient` as unverified code.
+
+The key is read from the environment at the moment of use and travels to the vendor in an
+`Authorization` header. It is never logged, never returned, never put in a URL or query string, and
+never stored in an object that could end up in a traceback - see `config.redact`.
 """
 
 from __future__ import annotations
@@ -19,6 +23,10 @@ from typing import Any, Protocol
 
 import httpx
 
+# Environment variable names are owned by `config`, so the server and the client cannot disagree
+# about what the key is called. The key itself is read only here and in `config` - both of which run
+# inside the server process and neither of which logs it.
+from ..config import ENDPOINT_ENV, KEY_ENV, LEGACY_KEY_ENV, MODEL_ENV
 from .contract import CvReason, CvResult, unrecognized
 
 logger = logging.getLogger("insuliscan.vision")
@@ -27,10 +35,6 @@ logger = logging.getLogger("insuliscan.vision")
 #: arrives after a minute is not a feature. On timeout the answer is "type it in yourself".
 VISION_TIMEOUT_SECONDS = 12.0
 
-#: Environment variable names. The key is read ONLY here, in the server process.
-KEY_ENV = "INSULISCAN_VISION_API_KEY"
-ENDPOINT_ENV = "INSULISCAN_VISION_ENDPOINT"
-MODEL_ENV = "INSULISCAN_VISION_MODEL"
 
 
 class VisionClient(Protocol):
@@ -45,8 +49,17 @@ class VisionClient(Protocol):
     async def estimate(self, jpeg: bytes) -> CvResult: ...
 
 
+def read_key() -> str | None:
+    """The NVIDIA name wins; the vendor-neutral name is still honoured so an old export keeps working.
+
+    A placeholder is deliberately NOT filtered here: `config.read_vision_config` reports it loudly at
+    startup, and this function's job is to answer "is there a value", not to re-judge it mid-request.
+    """
+    return os.environ.get(KEY_ENV) or os.environ.get(LEGACY_KEY_ENV)
+
+
 def vision_is_configured() -> bool:
-    return bool(os.environ.get(KEY_ENV)) and bool(os.environ.get(ENDPOINT_ENV))
+    return bool(read_key()) and bool(os.environ.get(ENDPOINT_ENV))
 
 
 class HttpVisionClient:
@@ -59,7 +72,7 @@ class HttpVisionClient:
         self._timeout = timeout_seconds
 
     async def estimate(self, jpeg: bytes) -> CvResult:
-        key = os.environ.get(KEY_ENV)
+        key = read_key()
         endpoint = os.environ.get(ENDPOINT_ENV)
         if not key or not endpoint:
             logger.warning("vision not configured; falling back to manual entry")

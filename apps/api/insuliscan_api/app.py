@@ -29,13 +29,22 @@ forgetting, which is the realistic failure mode for a prototype that outlives it
 from __future__ import annotations
 
 import hashlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import logging
 import os
 import time
 
 from fastapi import Depends, FastAPI, File, Form, Response, UploadFile, status
 
-from .vision.client import HttpVisionClient, VisionClient
+from .config import (
+    DEMO_ACK_ENV,
+    DEMO_ACK_VALUE,
+    configure,
+    log_startup_configuration,
+    read_vision_config,
+)
+from .vision.client import HttpVisionClient, VisionClient, read_key
 from .vision.contract import CvEstimate, CvReason, CvResult, unrecognized
 from .vision.exif import NotAJpegError, looks_like_jpeg, strip_jpeg_metadata
 
@@ -44,9 +53,6 @@ logger = logging.getLogger("insuliscan.vision")
 #: Phone photos are routinely 3-6 MB. 12 MB leaves headroom without letting an upload be a denial of
 #: service, and the body is held in memory.
 MAX_UPLOAD_BYTES = 12 * 1024 * 1024
-
-DEMO_ACK_ENV = "VISION_DEMO_ACK"
-DEMO_ACK_VALUE = "own-photos-only"
 
 DEMO_ACK_MESSAGE = (
     "Vision estimation is disabled. This endpoint sends a photograph to a third-party model while "
@@ -65,7 +71,20 @@ def get_vision_client() -> VisionClient:
     return HttpVisionClient()
 
 
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Load apps/api/.env and say what was found, in terms that cannot disclose the key.
+
+    At startup rather than per-request, so a missing or placeholder key is visible the moment the
+    server comes up instead of as a stream of silent fallbacks to manual entry.
+    """
+    config, loaded = configure()
+    log_startup_configuration(config, loaded)
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="InsuliScan API (PROTOTYPE)",
     description=(
         "PROTOTYPE - NOT FOR REAL DOSING. Synthetic data and the developer's own test meals only. "
@@ -83,7 +102,12 @@ def health() -> dict[str, object]:
         "status": "ok",
         "prototype": True,
         "vision_demo_ack": demo_ack_given(),
-        "vision_configured": bool(os.environ.get("INSULISCAN_VISION_API_KEY")),
+        # Reported so a misconfiguration is visible without reading the server log. Boolean only:
+        # /health is the endpoint most likely to be exposed or pasted into a ticket.
+        "vision_key_is_placeholder": read_vision_config().key_is_placeholder,
+        # Whether a usable key is present - NEVER the key, and never even its redaction here,
+        # because /health is the endpoint most likely to be exposed or pasted into a ticket.
+        "vision_configured": bool(read_key()),
     }
 
 
@@ -103,6 +127,14 @@ async def estimate_carbs(
     if not demo_ack_given():
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return {"detail": DEMO_ACK_MESSAGE}
+
+    # A placeholder key fails HERE with a sentence, rather than being sent to the vendor and coming
+    # back as a silent fallback to manual entry. The fallback is correct behaviour but gives the
+    # operator no idea why nothing is ever estimated, which is the failure mode worth preventing.
+    config = read_vision_config()
+    if config.key_is_placeholder:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"detail": " ".join(config.problems)}
 
     raw = await photo.read()
 
