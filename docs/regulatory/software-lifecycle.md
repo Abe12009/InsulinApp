@@ -256,6 +256,12 @@ should say whether a manual gate is acceptable for a component in the path of a 
 
 ### What is missing
 
+- **The vision path has still never been executed against a real model.** `tools/cv-eval/cv_eval/smoke/`
+  now exists to do exactly that and has been proven end to end against a fake transport (59 tests), but
+  the real run is gated on an operator passing `--i-have-the-key-set`. Until that happens, every claim
+  in this repository about the vision path - latency, validation-failure rate, whether a real model
+  returns anything the contract accepts - is a claim about a fake. The smoke runner is the instrument
+  for closing that gap, not the evidence that it is closed.
 - **No defect or anomaly log.** The first field-reported defect has now happened and has nowhere to
   live except a commit message: `crypto.getRandomValues` in `apps/mobile/src/ids.ts` crashed on a
   physical phone at the first database write while all 140 tests passed, because the Jest environment

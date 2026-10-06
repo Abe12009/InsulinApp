@@ -134,6 +134,62 @@ locally and failing in CI.
 It cannot check whether the weights are **true**. A clean report means internally consistent and
 schema-conformant, nothing more.
 
+## Smoke evaluation: your own photographs through the real endpoint
+
+Answers **"does the flow work"**, not "is the model accurate" — and the report is built to refuse the
+second question at small n. Until this is run, `HttpVisionClient` has never executed and every claim
+this project makes about the vision path is a claim about a fake.
+
+```bash
+# 1. See exactly what would be sent. Opens no socket, needs no key.
+uv run python -m cv_eval.smoke.run --dry-run   --photos ~/meals --manifest ~/meals/manifest.csv --out-dir ~/runs/today --icr 10
+
+# 2. For real. Refuses without the confirmation flag, so no accidental call is possible.
+uv run python -m cv_eval.smoke.run --i-have-the-key-set   --photos ~/meals --manifest ~/meals/manifest.csv --out-dir ~/runs/today --icr 10
+
+# 3. Score it.
+uv run python -m cv_eval.smoke.score --ground-truth ~/meals/ground-truth.csv --run-dir ~/runs/today
+```
+
+The manifest is two columns, `meal_id,photo_filename`: a file called `IMG_4821.jpg` says nothing about
+which meal it is, so the mapping is stated rather than guessed.
+
+### Two output files, because there are two questions
+
+`run-log.csv` has a row per **photograph** — latency, HTTP status, whether the body passed contract
+validation and **why not if it failed**, the range, the central estimate, and a SHA-256 prefix.
+`predictions.csv` is written in exactly `PREDICTION_COLUMNS`, so **the existing scorer consumes it with
+no new metric code**: MAE, signed bias, MAPE, coverage with width, the dose-error sweep after pen
+rounding, and the per-dish register are all the ones already tested.
+
+### The reliability half is the part a smoke run can answer
+
+Validation-failure rate, timeout rate, HTTP and transport error rates, and the abstention rate —
+each with an **exact binomial interval**, because a count of zero from eight photographs is an upper
+bound and not a result. `0/8` reports `0.0 %` with a CI of `0.0 – 36.9 %`: the flow has not been shown
+to work, it has been shown not to have failed yet. A declined estimate is reported **separately and is
+not a failure** — an honest refusal routes to manual entry, which is the design working.
+
+Latency P95 obeys the same tail gate as every other P95 here. The slowest observed wait is not gated:
+it is a fact, not an estimate.
+
+### It refuses to conclude
+
+Below `MIN_SAMPLES_PER_DISH` scored meals the report opens with **INSUFFICIENT DATA** and labels the
+accuracy numbers diagnostics rather than findings. They are still printed, because a blank page cannot
+show whether the pipeline produces sane numbers at all. Ground-truth **errors block scoring** (via
+`validate_ground_truth`); warnings do not.
+
+That threshold is `MIN_SAMPLES_PER_DISH` reused, not a fourth invented placeholder — and the reuse is
+arguably wrong in an interesting direction: 20 samples of one dish supports more than 20 spread across
+twelve, so the overall gate should probably be **higher**. Assumption 1, for a statistician.
+
+### Nothing lands in git
+
+Photos and run outputs are gitignored, the defaults put both outside the repository, and the runner
+never copies a photograph anywhere. `tests/test_smoke.py` asks `git check-ignore` directly rather than
+re-implementing the matching.
+
 ## Ground truth format
 
 **One row per weighed component**, not per dish, because the protocol weighs components before

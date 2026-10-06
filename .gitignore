@@ -25,3 +25,17 @@ __pycache__/
 
 # soak-run logs from apps/mobile/scripts/soak.mjs
 apps/mobile/logs/
+
+# --- Smoke-evaluation inputs and outputs ------------------------------------------------
+# Meal photographs are NEVER committed. docs/data-protection.md items 16-21 are open legal
+# questions about them, and the smoke runner is restricted to the developer's own test meals.
+# The runner never copies a photo into the repo, and the defaults put both the photo folder and
+# the run output OUTSIDE it - these patterns are the second belt, not the first.
+*.jpg
+*.jpeg
+*.heic
+*.heif
+*.png
+tools/cv-eval/photos/
+tools/cv-eval/runs/
+**/smoke-runs/
