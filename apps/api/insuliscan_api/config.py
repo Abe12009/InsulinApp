@@ -43,6 +43,34 @@ MODEL_ENV = "INSULISCAN_VISION_MODEL"
 DEMO_ACK_ENV = "VISION_DEMO_ACK"
 DEMO_ACK_VALUE = "own-photos-only"
 
+#: Which request shape the adapter builds. NIM vision models use one of two, and which one is a
+#: property of the MODEL, not of NVIDIA, so it has to be switchable without a code change:
+#:
+#: - "content_parts" - OpenAI content parts, an image_url part carrying a data: URI. The common shape.
+#: - "img_tag"       - the image embedded in the text content as <img src="data:image/jpeg;base64,..."/>
+#:
+#: FLAGGED: the default is the common shape, not a verified one. Check it against the model page. If the
+#: first call returns a 400 about the message format, change this variable rather than the code.
+REQUEST_STYLE_ENV = "INSULISCAN_VISION_REQUEST_STYLE"
+DEFAULT_REQUEST_STYLE = "content_parts"
+REQUEST_STYLES = ("content_parts", "img_tag")
+
+#: Inline base64 ceiling. NVIDIA endpoints have historically refused inline images above roughly this,
+#: requiring an upload to an assets API first - which is NOT implemented. Checked locally so an
+#: oversized photo gets a sentence naming its size rather than an opaque vendor error that reads like
+#: our bug. PLACEHOLDER: verify against the model page.
+MAX_INLINE_BYTES_ENV = "INSULISCAN_VISION_MAX_INLINE_BYTES"
+DEFAULT_MAX_INLINE_BYTES = 180_000
+
+#: Logged beside every estimate. A change of prompt is a change of system: two runs with different
+#: prompts are not comparable, and an evaluation that cannot tell them apart is uninterpretable.
+PROMPT_VERSION = "carb-json-v1"
+
+#: Opt-in, OFF by default: log the model's raw response body. Diagnostic only, for a first integration
+#: call on your own photograph. A model that echoed part of the image or the prompt would otherwise put
+#: it in a log, which is why this is not the default.
+LOG_RAW_ENV = "INSULISCAN_VISION_LOG_RAW"
+
 #: Values that mean "nobody has pasted a real key here yet". Compared case-insensitively. A key
 #: matching one of these is reported as a placeholder rather than silently treated as valid.
 PLACEHOLDERS = frozenset(
@@ -179,6 +207,32 @@ class VisionConfig:
                 "Estimates will fall back to manual entry."
             )
         return out
+
+
+def request_style() -> str:
+    """The configured style, or the default. An unrecognised value falls back loudly rather than
+    silently building a request nothing will accept."""
+    style = os.environ.get(REQUEST_STYLE_ENV, DEFAULT_REQUEST_STYLE).strip()
+    if style not in REQUEST_STYLES:
+        logger.warning(
+            "%s=%r is not one of %s; using %r",
+            REQUEST_STYLE_ENV, style, REQUEST_STYLES, DEFAULT_REQUEST_STYLE,
+        )
+        return DEFAULT_REQUEST_STYLE
+    return style
+
+
+def max_inline_bytes() -> int:
+    raw = os.environ.get(MAX_INLINE_BYTES_ENV, "")
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_INLINE_BYTES
+    return value if value > 0 else DEFAULT_MAX_INLINE_BYTES
+
+
+def log_raw_responses() -> bool:
+    return os.environ.get(LOG_RAW_ENV, "").strip().lower() in {"1", "true", "yes"}
 
 
 def read_vision_config() -> VisionConfig:

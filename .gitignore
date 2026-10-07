@@ -42,3 +42,7 @@ apps/mobile/logs/
 tools/cv-eval/photos/
 tools/cv-eval/runs/
 **/smoke-runs/
+
+# Raw model responses from the single-photo probe (insuliscan_api.vision.probe). Derived from a
+# photograph of someone's meal, so they stay out of the repository even though they are only text.
+**/probe-runs/

@@ -26,7 +26,8 @@ import httpx
 # Environment variable names are owned by `config`, so the server and the client cannot disagree
 # about what the key is called. The key itself is read only here and in `config` - both of which run
 # inside the server process and neither of which logs it.
-from ..config import ENDPOINT_ENV, KEY_ENV, LEGACY_KEY_ENV, MODEL_ENV
+from ..config import ENDPOINT_ENV, KEY_ENV, LEGACY_KEY_ENV, MODEL_ENV, PROMPT_VERSION
+from .nim import build_request_body, check_inline_size, response_to_contract_json
 from .contract import CvReason, CvResult, unrecognized
 
 logger = logging.getLogger("insuliscan.vision")
@@ -72,35 +73,70 @@ class HttpVisionClient:
         self._timeout = timeout_seconds
 
     async def estimate(self, jpeg: bytes) -> CvResult:
+        result, _raw = await self.estimate_with_raw(jpeg)
+        return result
+
+    async def estimate_with_raw(self, jpeg: bytes) -> tuple[CvResult, str]:
+        """The same call, also returning the raw body - for the single-photo diagnostic probe.
+
+        `estimate` discards the raw body deliberately: it must never reach the app, which is what the
+        strict validator exists to guarantee. The probe needs it to diagnose a model's response shape,
+        and gets it by calling THIS in-process rather than through the HTTP layer.
+        """
         key = read_key()
         endpoint = os.environ.get(ENDPOINT_ENV)
+        model = os.environ.get(MODEL_ENV, "").strip()
         if not key or not endpoint:
             logger.warning("vision not configured; falling back to manual entry")
-            return unrecognized(CvReason.MODEL_UNAVAILABLE)
+            return unrecognized(CvReason.MODEL_UNAVAILABLE), ""
+        if not model:
+            logger.warning("%s is not set, so there is no model to ask", MODEL_ENV)
+            return unrecognized(CvReason.MODEL_UNAVAILABLE), ""
+
+        # Refused locally: an opaque 413 from someone else's service reads like a bug in our code.
+        oversized = check_inline_size(jpeg)
+        if oversized is not None:
+            logger.warning("vision request not sent: %s", oversized)
+            return unrecognized(CvReason.MODEL_UNAVAILABLE), ""
+
+        body = build_request_body(jpeg, model)
+        logger.info("vision request: model=%s prompt=%s bytes=%s", model, PROMPT_VERSION, len(jpeg))
 
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 response = await client.post(
                     endpoint,
                     # The key travels in a header, never in a URL, a query string or a log line.
-                    headers={"Authorization": f"Bearer {key}"},
-                    content=jpeg,
-                    params={"model": os.environ.get(MODEL_ENV, "unset")},
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "Accept": "application/json",
+                    },
+                    json=body,
                 )
         except httpx.TimeoutException:
             logger.warning("vision call timed out after %ss", self._timeout)
-            return unrecognized(CvReason.MODEL_UNAVAILABLE)
+            return unrecognized(CvReason.MODEL_UNAVAILABLE), ""
         except httpx.HTTPError as exc:
             # Deliberately logs the exception TYPE, not the exception, which can carry the request
             # URL and therefore query parameters.
             logger.warning("vision call failed: %s", type(exc).__name__)
-            return unrecognized(CvReason.MODEL_UNAVAILABLE)
+            return unrecognized(CvReason.MODEL_UNAVAILABLE), ""
 
+        raw = response.text
         if response.status_code != 200:
-            logger.warning("vision returned HTTP %s", response.status_code)
-            return unrecognized(CvReason.MODEL_UNAVAILABLE)
+            # The body often explains WHY - a wrong model id, a malformed message shape - and that is
+            # the most useful thing a first integration call can tell you. Truncated, never the key.
+            logger.warning("vision returned HTTP %s: %s", response.status_code, raw[:300])
+            return unrecognized(CvReason.MODEL_UNAVAILABLE), raw
 
-        return parse_vision_payload(response.text)
+        contract_json, problem = response_to_contract_json(raw)
+        if contract_json is None:
+            logger.warning("vision reply unusable: %s", problem)
+            return unrecognized(CvReason.MODEL_OUTPUT_INVALID), raw
+
+        # The adapter's job ends here. Whether this is ACCEPTABLE is decided by the unchanged
+        # validator below, which is the only thing that may make that call.
+        return parse_vision_payload(contract_json), raw
 
 
 def parse_vision_payload(body: str) -> CvResult:
